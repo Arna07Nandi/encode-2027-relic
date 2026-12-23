@@ -20,14 +20,16 @@ from urllib.request import Request, urlopen
 
 API_BASE = "https://www.googleapis.com/youtube/v3/"
 DEFAULT_MAX_SEARCH_CALLS = 45
-DEFAULT_MAX_UNITS = 8000
+DEFAULT_MAX_UNITS = 9000
 DEFAULT_TARGET_CHANNELS = 400
-DEFAULT_MAX_PAGES_PER_CHANNEL = 4
+DEFAULT_MAX_PAGES_PER_CHANNEL = 8
 CHECKPOINT_EVERY = 25
 PAGE_SIZE = 50
 MIN_TOTAL_VIDEOS = 50
 MIN_CHANNEL_AGE_DAYS = 456  # about 15 months
-UPLOAD_LOOKBACK_DAYS = 730  # about 24 months
+DISCOVERY_LOOKBACK_DAYS = 60
+PAGINATION_SPAN_DAYS = 548  # about 18 months
+MIN_VIDEOS_BEFORE_EARLY_STOP = 50
 QUALITY_MIN_POSTS = 40
 QUALITY_MIN_SPAN_DAYS = 365
 
@@ -38,18 +40,78 @@ DOMAIN_SPLIT = {DOMAIN_GAMING: 0.65, DOMAIN_LIFESTYLE: 0.35}
 
 QUERY_BANK = {
     DOMAIN_GAMING: {
-        "<10k": ["indie gaming channel", "budget gaming setup", "small gaming channel"],
-        "10k-49,999": ["gaming headset review", "budget pc build", "gaming accessories review"],
-        "50k-249,999": ["pc hardware review", "mobile gaming tips", "mechanical keyboard review"],
-        "250k-999,999": ["tech review", "gaming monitor review", "gpu review"],
-        "1M+": ["gaming setup", "pc hardware", "gaming"],
+        "<10k": [
+            "indie gaming channel",
+            "budget gaming setup",
+            "small gaming channel",
+            "new gaming channel",
+            "gaming on a budget",
+            "hidden gem indie games",
+        ],
+        "10k-49,999": [
+            "gaming headset review",
+            "budget pc build",
+            "gaming accessories review",
+            "affordable gaming pc",
+            "cheap gaming setup",
+            "gaming chair review",
+        ],
+        "50k-249,999": [
+            "pc hardware review",
+            "mobile gaming tips",
+            "mechanical keyboard review",
+            "gaming laptop review",
+            "best budget monitor",
+            "handheld gaming review",
+        ],
+        "250k-999,999": [
+            "tech review",
+            "gaming monitor review",
+            "gpu review",
+            "pc build guide",
+            "gaming mouse review",
+            "console gaming review",
+        ],
+        "1M+": [
+            "gaming setup",
+            "pc hardware",
+            "gaming",
+            "gaming pc build",
+            "gaming keyboard",
+            "gaming review",
+        ],
     },
     DOMAIN_LIFESTYLE: {
-        "<10k": ["home workout beginner", "budget skincare routine"],
-        "10k-49,999": ["home workout", "high protein recipes"],
-        "50k-249,999": ["fitness routine", "skincare review"],
-        "250k-999,999": ["healthy meal prep", "home fitness"],
-        "1M+": ["workout routine", "skincare routine"],
+        "<10k": [
+            "home workout beginner",
+            "budget skincare routine",
+            "beginner home workout",
+            "skincare routine for beginners",
+        ],
+        "10k-49,999": [
+            "home workout",
+            "high protein recipes",
+            "fitness routine for beginners",
+            "healthy recipes for beginners",
+        ],
+        "50k-249,999": [
+            "fitness routine",
+            "skincare review",
+            "home workout plan",
+            "high protein meal ideas",
+        ],
+        "250k-999,999": [
+            "healthy meal prep",
+            "home fitness",
+            "daily fitness routine",
+            "skincare tips",
+        ],
+        "1M+": [
+            "workout routine",
+            "skincare routine",
+            "healthy lifestyle tips",
+            "full body workout",
+        ],
     },
 }
 
@@ -207,20 +269,43 @@ def subscriber_band(count):
     return "1M+"
 
 
+def search_order_for_band(band):
+    return "date" if band in ("<10k", "10k-49,999") else "relevance"
+
+
 def build_discovery_plan(max_search_calls=DEFAULT_MAX_SEARCH_CALLS):
-    """Build a deterministic diverse query plan with ~65/35 domain split and all 5 bands."""
+    """Build a deterministic, strictly unique query plan with ~65/35 split and all 5 bands."""
     if max_search_calls <= 0:
         return []
     gaming_target = int(round(max_search_calls * DOMAIN_SPLIT[DOMAIN_GAMING]))
     lifestyle_target = max_search_calls - gaming_target
     plan = []
+    seen_queries = set()
     for domain, count in ((DOMAIN_GAMING, gaming_target), (DOMAIN_LIFESTYLE, lifestyle_target)):
         bank = QUERY_BANK[domain]
+        per_band_cursor = {band: 0 for band in BAND_ORDER}
         for i in range(count):
             band = BAND_ORDER[i % len(BAND_ORDER)]
-            queries = bank[band]
-            query = queries[(i // len(BAND_ORDER)) % len(queries)]
-            plan.append({"domain": domain, "band_hint": band, "query": query})
+            cursor = per_band_cursor[band]
+            options = bank[band]
+            if cursor >= len(options):
+                raise ValueError(
+                    f"Not enough unique queries for domain={domain} band={band}; "
+                    f"reduce --max-search-calls"
+                )
+            query = options[cursor]
+            per_band_cursor[band] = cursor + 1
+            if query in seen_queries:
+                raise ValueError(f"Duplicate discovery query generated: {query}")
+            seen_queries.add(query)
+            plan.append(
+                {
+                    "domain": domain,
+                    "band_hint": band,
+                    "query": query,
+                    "order": search_order_for_band(band),
+                }
+            )
     return plan
 
 
@@ -270,21 +355,22 @@ class YouTubeClient:
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise YouTubeAPIError(f"YouTube API {endpoint} returned invalid JSON") from None
 
-    def search_channels(self, query, max_results=PAGE_SIZE):
-        data = self._request(
-            "search",
-            {
-                "part": "snippet",
-                "q": query,
-                "type": "channel",
-                "maxResults": max_results,
-                "order": "relevance",
-            },
-            is_search=True,
-        )
+    def search_channels(self, query, order="relevance", published_after=None, max_results=PAGE_SIZE):
+        params = {
+            "part": "snippet",
+            "q": query,
+            "type": "video",
+            "relevanceLanguage": "en",
+            "maxResults": max_results,
+            "order": order,
+        }
+        if published_after:
+            params["publishedAfter"] = published_after
+        data = self._request("search", params, is_search=True)
         channel_ids = []
         for item in data.get("items", []):
-            channel_id = (item.get("id") or {}).get("channelId")
+            snippet = item.get("snippet") or {}
+            channel_id = (item.get("id") or {}).get("channelId") or snippet.get("channelId")
             if channel_id:
                 channel_ids.append(channel_id)
         return channel_ids
@@ -431,27 +517,30 @@ def select_balanced_channels(candidates, target_channels):
 
 
 def fetch_upload_video_ids(client, uploads_playlist_id, collection_date_dt, max_pages):
-    cutoff = collection_date_dt - timedelta(days=UPLOAD_LOOKBACK_DAYS)
     video_ids = []
     page_token = None
+    oldest_fetched = None
     for _ in range(max_pages):
         data = client.list_playlist_items(uploads_playlist_id, page_token)
         items = data.get("items", [])
         if not items:
             break
-        reached_older = False
         for item in items:
             details = item.get("contentDetails") or {}
             video_id = details.get("videoId")
             published_raw = details.get("videoPublishedAt")
             if published_raw:
                 published_dt = parse_dt(published_raw)
-                if published_dt is not None and published_dt < cutoff:
-                    reached_older = True
-                    continue
+                if published_dt is not None and (oldest_fetched is None or published_dt < oldest_fetched):
+                    oldest_fetched = published_dt
             if video_id:
                 video_ids.append(video_id)
-        if reached_older:
+        unique_count = len(set(video_ids))
+        if (
+            unique_count >= MIN_VIDEOS_BEFORE_EARLY_STOP
+            and oldest_fetched is not None
+            and (collection_date_dt - oldest_fetched) > timedelta(days=PAGINATION_SPAN_DAYS)
+        ):
             break
         page_token = data.get("nextPageToken")
         if not page_token:
@@ -636,6 +725,8 @@ def run_dry_run(args):
     env = parse_env_file(args.env_file)
     key = (os.environ.get("YOUTUBE_API_KEY") or env.get("YOUTUBE_API_KEY") or "").strip()
     plan = build_discovery_plan(args.max_search_calls)
+    collection_date_dt = utc_now()
+    published_after = format_utc(collection_date_dt - timedelta(days=DISCOVERY_LOOKBACK_DAYS))
     gaming_count = sum(1 for spec in plan if spec["domain"] == DOMAIN_GAMING)
     lifestyle_count = sum(1 for spec in plan if spec["domain"] == DOMAIN_LIFESTYLE)
     max_candidates = len(plan) * PAGE_SIZE
@@ -648,7 +739,9 @@ def run_dry_run(args):
     print("DRY RUN: validation only; no network requests were made.")
     print(f"env_file: {args.env_file}")
     print(f"YOUTUBE_API_KEY: {'configured' if key else 'MISSING'}")
-    print(f"collection_date_utc: {format_utc(utc_now())}")
+    print(f"collection_date_utc: {format_utc(collection_date_dt)}")
+    print(f"published_after_utc: {published_after}")
+    print("discovery_search: type=video relevanceLanguage=en")
     print(f"max_search_calls: {args.max_search_calls}")
     print(f"planned_search_calls: {len(plan)}")
     print(f"max_units: {args.max_units}")
@@ -659,7 +752,7 @@ def run_dry_run(args):
     print(f"subscriber_bands: {', '.join(BAND_ORDER)}")
     print("queries:")
     for spec in plan:
-        print(f"  - [{spec['domain']}] ({spec['band_hint']}) {spec['query']}")
+        print(f"  - [{spec['domain']}] ({spec['band_hint']}, order={spec['order']}) {spec['query']}")
     if estimated_units > args.max_units:
         print("WARNING: estimated general units exceed --max-units; live run may stop at the cap.")
     if not key:
@@ -681,6 +774,7 @@ def run_collection(args):
     if state is None:
         collection_date_dt = utc_now()
         collection_date = format_utc(collection_date_dt)
+        published_after = format_utc(collection_date_dt - timedelta(days=DISCOVERY_LOOKBACK_DAYS))
         queries = build_discovery_plan(args.max_search_calls)
         quota = QuotaTracker(args.max_search_calls, args.max_units)
         client = YouTubeClient(api_key, quota)
@@ -689,7 +783,12 @@ def run_collection(args):
         candidate_ids = []
         seen = set()
         for spec in queries:
-            for channel_id in client.search_channels(spec["query"]):
+            found_ids = client.search_channels(
+                spec["query"],
+                order=spec.get("order", "relevance"),
+                published_after=published_after,
+            )
+            for channel_id in found_ids:
                 if channel_id not in seen:
                     seen.add(channel_id)
                     candidate_ids.append(channel_id)

@@ -1,0 +1,365 @@
+import csv
+import gzip
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DATA = REPO_ROOT / "src" / "data"
+if str(SRC_DATA) not in sys.path:
+    sys.path.insert(0, str(SRC_DATA))
+
+import collect_youtube as cy  # noqa: E402
+
+
+class FakeHTTPResponse:
+    def __init__(self, payload):
+        self._data = json.dumps(payload).encode("utf-8")
+        self.headers = {}
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def iso(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_parse_env_file_and_env_var(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# comment\n"
+        'YOUTUBE_API_KEY="abc123"\n'
+        "export OTHER='value'\n"
+        "EMPTY=\n",
+        encoding="utf-8",
+    )
+    parsed = cy.parse_env_file(env_file)
+    assert parsed["YOUTUBE_API_KEY"] == "abc123"
+    assert parsed["OTHER"] == "value"
+    assert parsed["EMPTY"] == ""
+
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    assert cy.load_api_key(env_file) == "abc123"
+
+    monkeypatch.setenv("YOUTUBE_API_KEY", "env-key")
+    assert cy.load_api_key(env_file) == "env-key"
+
+
+def test_missing_api_key_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    with pytest.raises(cy.EnvError):
+        cy.load_api_key(tmp_path / "missing.env")
+
+    bad_env = tmp_path / "bad.env"
+    bad_env.write_text("NOT_ENOUGH\n", encoding="utf-8")
+    with pytest.raises(cy.EnvError):
+        cy.parse_env_file(bad_env)
+
+
+def test_quota_tracking_and_hard_caps(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=30):
+        calls.append(request.full_url)
+        return FakeHTTPResponse({"items": []})
+
+    monkeypatch.setattr(cy, "urlopen", fake_urlopen)
+
+    quota = cy.QuotaTracker(max_search_calls=1, max_units=2)
+    client = cy.YouTubeClient("TEST_KEY", quota)
+    client.search_channels("query one")
+    with pytest.raises(cy.QuotaExceededError):
+        client.search_channels("query two")
+    assert quota.search_calls == 1
+    assert len(calls) == 1
+
+    unit_quota = cy.QuotaTracker(max_search_calls=5, max_units=1)
+    unit_client = cy.YouTubeClient("TEST_KEY", unit_quota)
+    unit_client.list_channels(["a"])
+    with pytest.raises(cy.QuotaExceededError):
+        unit_client.list_channels(["b"])
+    assert unit_quota.general_units == 1
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "count,expected",
+    [
+        (0, "<10k"),
+        (9999, "<10k"),
+        (10000, "10k-49,999"),
+        (49999, "10k-49,999"),
+        (50000, "50k-249,999"),
+        (249999, "50k-249,999"),
+        (250000, "250k-999,999"),
+        (999999, "250k-999,999"),
+        (1000000, "1M+"),
+        (5000000, "1M+"),
+    ],
+)
+def test_subscriber_band_bucketing(count, expected):
+    assert cy.subscriber_band(count) == expected
+
+
+def make_posts(count, span_days):
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    if count == 1:
+        dates = [start]
+    else:
+        total_seconds = span_days * 86400
+        dates = [start + timedelta(seconds=(total_seconds * i) / (count - 1)) for i in range(count)]
+    return [{"published_at": iso(dt)} for dt in dates]
+
+
+def test_quality_gate():
+    assert cy.check_quality_gate(make_posts(40, 390)) == (True, "")
+    assert cy.check_quality_gate(make_posts(40, 365)) == (True, "")
+    assert cy.check_quality_gate(make_posts(39, 390)) == (False, "under_40_posts")
+    assert cy.check_quality_gate(make_posts(40, 364)) == (False, "under_365_day_span")
+
+
+def build_fake_api(now):
+    channel_items = {}
+    videos = {}
+    uploads = {}
+    gaming_ids = []
+    lifestyle_ids = []
+
+    def add_channel(cid, domain, subs, created, video_count=100, hidden=False, add_posts=True):
+        statistics = {"videoCount": str(video_count)}
+        if hidden:
+            statistics["hiddenSubscriberCount"] = True
+            statistics["subscriberCount"] = str(subs)
+        else:
+            statistics["subscriberCount"] = str(subs)
+        playlist_id = "UU" + cid
+        channel_items[cid] = {
+            "id": cid,
+            "snippet": {"title": f"Title {cid}", "publishedAt": iso(created)},
+            "statistics": statistics,
+            "contentDetails": {"relatedPlaylists": {"uploads": playlist_id}},
+        }
+        if domain == "gaming_tech":
+            gaming_ids.append(cid)
+        else:
+            lifestyle_ids.append(cid)
+
+        playlist_items = []
+        if add_posts:
+            for i in range(40):
+                vid = f"{cid}_v{i:02d}"
+                published = now - timedelta(days=400 - i * 10)
+                if i == 0:
+                    description = "Line one\nLine two\r\n" + ("x" * 450)
+                else:
+                    description = f"Description {i}\nsecond line"
+                videos[vid] = {
+                    "id": vid,
+                    "snippet": {
+                        "channelId": cid,
+                        "publishedAt": iso(published),
+                        "title": f"Video {i}",
+                        "description": description,
+                        "tags": ["tagA", "tagB"] if i % 2 == 0 else [],
+                        "categoryId": "20",
+                    },
+                    "statistics": {
+                        "viewCount": str(1000 + i),
+                        "likeCount": str(10 + i),
+                        "commentCount": str(i % 5),
+                    },
+                    "contentDetails": {"duration": "PT5M30S"},
+                }
+                playlist_items.append(
+                    {"contentDetails": {"videoId": vid, "videoPublishedAt": iso(published)}}
+                )
+
+            # Add invalid videos that must be skipped without breaking the quality gate.
+            if cid == "G0a":
+                bad_id = cid + "_bad_view"
+                videos[bad_id] = {
+                    "id": bad_id,
+                    "snippet": {
+                        "channelId": cid,
+                        "publishedAt": iso(now - timedelta(days=100)),
+                        "title": "Bad view",
+                        "description": "",
+                        "tags": [],
+                        "categoryId": "20",
+                    },
+                    "statistics": {"likeCount": "1", "commentCount": "0"},
+                    "contentDetails": {"duration": "PT1M"},
+                }
+                playlist_items.append(
+                    {
+                        "contentDetails": {
+                            "videoId": bad_id,
+                            "videoPublishedAt": iso(now - timedelta(days=100)),
+                        }
+                    }
+                )
+            if cid == "G0b":
+                bad_id = cid + "_bad_published"
+                videos[bad_id] = {
+                    "id": bad_id,
+                    "snippet": {
+                        "channelId": cid,
+                        "title": "Bad published",
+                        "description": "",
+                        "tags": [],
+                        "categoryId": "20",
+                    },
+                    "statistics": {"viewCount": "5", "likeCount": "0", "commentCount": "0"},
+                    "contentDetails": {"duration": "PT1M"},
+                }
+                playlist_items.append(
+                    {
+                        "contentDetails": {
+                            "videoId": bad_id,
+                            "videoPublishedAt": iso(now - timedelta(days=100)),
+                        }
+                    }
+                )
+
+        uploads[playlist_id] = playlist_items
+
+    old = now - timedelta(days=800)
+    # Gaming creators: 2 in band 0, 1 in each of bands 1-4.
+    add_channel("G0a", "gaming_tech", 5000, old)
+    add_channel("G0b", "gaming_tech", 9000, old)
+    add_channel("G1", "gaming_tech", 20000, old)
+    add_channel("G2", "gaming_tech", 100000, old)
+    add_channel("G3", "gaming_tech", 500000, old)
+    add_channel("G4", "gaming_tech", 2000000, old)
+    # Filtered gaming channels.
+    add_channel("G_hidden", "gaming_tech", 5000, old, hidden=True, add_posts=False)
+    add_channel("G_lowvid", "gaming_tech", 5000, old, video_count=20, add_posts=False)
+    add_channel("G_new", "gaming_tech", 5000, now - timedelta(days=100), add_posts=False)
+    # Lifestyle creators: 1 in each of bands 0-3.
+    add_channel("L0", "lifestyle", 8000, old)
+    add_channel("L1", "lifestyle", 30000, old)
+    add_channel("L2", "lifestyle", 120000, old)
+    add_channel("L3", "lifestyle", 600000, old)
+
+    return {
+        "channels": channel_items,
+        "videos": videos,
+        "uploads": uploads,
+        "gaming_ids": gaming_ids,
+        "lifestyle_ids": lifestyle_ids,
+    }
+
+
+def test_outputs_and_quota_integrity(tmp_path, monkeypatch):
+    now = cy.utc_now()
+    api = build_fake_api(now)
+    plan = cy.build_discovery_plan(5)
+    gaming_query = plan[0]["query"]
+    lifestyle_query = next(spec["query"] for spec in plan if spec["domain"] == "lifestyle")
+
+    def fake_urlopen(request, timeout=30):
+        parsed = urlparse(request.full_url)
+        endpoint = parsed.path.rsplit("/", 1)[-1]
+        qs = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        assert qs.get("key") == "TEST_KEY"
+        if endpoint == "search":
+            q = qs.get("q")
+            if q == gaming_query:
+                ids = api["gaming_ids"]
+            elif q == lifestyle_query:
+                ids = api["lifestyle_ids"]
+            else:
+                ids = []
+            payload = {"items": [{"id": {"channelId": cid}} for cid in ids]}
+        elif endpoint == "channels":
+            ids = qs["id"].split(",")
+            payload = {"items": [api["channels"][cid] for cid in ids if cid in api["channels"]]}
+        elif endpoint == "playlistItems":
+            payload = {"items": api["uploads"].get(qs["playlistId"], [])}
+        elif endpoint == "videos":
+            ids = qs["id"].split(",")
+            payload = {"items": [api["videos"][vid] for vid in ids if vid in api["videos"]]}
+        else:
+            raise AssertionError(f"Unexpected endpoint: {endpoint}")
+        return FakeHTTPResponse(payload)
+
+    monkeypatch.setattr(cy, "urlopen", fake_urlopen)
+    monkeypatch.setenv("YOUTUBE_API_KEY", "TEST_KEY")
+
+    data_dir = tmp_path / "data"
+    code = cy.main(
+        [
+            "--max-search-calls", "5",
+            "--target-channels", "10",
+            "--max-pages-per-channel", "1",
+            "--max-units", "8000",
+            "--data-dir", str(data_dir),
+            "--env-file", str(tmp_path / "missing.env"),
+        ]
+    )
+    assert code == 0
+
+    # creators.csv
+    with open(data_dir / "creators.csv", newline="", encoding="utf-8") as handle:
+        creator_rows = list(csv.DictReader(handle))
+    assert len(creator_rows) == 10
+    assert {row["channel_id"] for row in creator_rows} == {
+        "G0a", "G0b", "G1", "G2", "G3", "G4", "L0", "L1", "L2", "L3"
+    }
+    assert sum(1 for row in creator_rows if row["domain"] == "gaming_tech") == 6
+    assert sum(1 for row in creator_rows if row["domain"] == "lifestyle") == 4
+
+    # posts.csv.gz
+    with gzip.open(data_dir / "posts.csv.gz", "rt", newline="", encoding="utf-8") as handle:
+        post_rows = list(csv.DictReader(handle))
+    assert len(post_rows) == 400
+    assert list(post_rows[0].keys()) == cy.POST_FIELDS
+    for row in post_rows:
+        assert int(row["view_count"]) >= 0
+        assert len(row["description"]) <= 400
+        assert "\n" not in row["description"]
+        assert "\r" not in row["description"]
+    first_desc = next(row["description"] for row in post_rows if row["video_id"] == "G0a_v00")
+    assert len(first_desc) == 400
+    tags_row = next(row for row in post_rows if row["video_id"] == "G0a_v00")
+    assert tags_row["tags"] == "tagA|tagB"
+
+    # collection_meta.json
+    with open(data_dir / "collection_meta.json", encoding="utf-8") as handle:
+        meta = json.load(handle)
+    assert meta["collection_date"].endswith("Z")
+    assert len(meta["queries"]) == 5
+    assert meta["search_calls"] == 5
+    assert meta["general_units"] == 21
+    assert meta["counts_by_domain"] == {"gaming_tech": 6, "lifestyle": 4}
+    assert meta["counts_by_subscriber_band"] == {
+        "<10k": 3,
+        "10k-49,999": 2,
+        "50k-249,999": 2,
+        "250k-999,999": 2,
+        "1M+": 1,
+    }
+    assert meta["filter_drop_reasons"]["hidden_subscribers"] == 1
+    assert meta["filter_drop_reasons"]["too_few_videos"] == 1
+    assert meta["filter_drop_reasons"]["too_new"] == 1
+    assert meta["invalid_posts_skipped"] == 2
+    assert meta["total_creators"] == 10
+    assert meta["total_posts"] == 400
+
+    # checkpoint integrity
+    with open(data_dir / "checkpoint.json", encoding="utf-8") as handle:
+        checkpoint = json.load(handle)
+    assert checkpoint["stage"] == "completed"
+    assert len(checkpoint["selected_channels"]) == 10
+    assert len(checkpoint["processed_channel_ids"]) == 10

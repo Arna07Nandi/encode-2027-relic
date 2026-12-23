@@ -1,1 +1,1 @@
-x
+"""Model implementations for EnCode 2027 ("Spend It Right")."""

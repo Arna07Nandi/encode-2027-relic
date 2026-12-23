@@ -1,5 +1,7 @@
 import csv
 import gzip
+import http.client
+import io
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -453,3 +455,195 @@ def test_outputs_and_quota_integrity(tmp_path, monkeypatch):
     assert checkpoint["stage"] == "completed"
     assert len(checkpoint["selected_channels"]) == 10
     assert len(checkpoint["processed_channel_ids"]) == 10
+
+
+def make_fake_api_urlopen(api, plan, fail_endpoint=None, fail_reason="quotaExceeded"):
+    gaming_query = plan[0]["query"]
+    lifestyle_query = next(spec["query"] for spec in plan if spec["domain"] == "lifestyle")
+
+    def fake_urlopen(request, timeout=30):
+        parsed = urlparse(request.full_url)
+        endpoint = parsed.path.rsplit("/", 1)[-1]
+        qs = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        if fail_endpoint == endpoint:
+            body = json.dumps(
+                {
+                    "error": {
+                        "code": 403,
+                        "message": "The request cannot be completed because you have exceeded your quota.",
+                        "errors": [
+                            {"reason": fail_reason, "domain": "youtube.quota", "message": "quota"}
+                        ],
+                    }
+                }
+            ).encode("utf-8")
+            raise cy.HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(body))
+        if endpoint == "search":
+            q = qs.get("q")
+            if q == gaming_query:
+                ids = api["gaming_ids"]
+            elif q == lifestyle_query:
+                ids = api["lifestyle_ids"]
+            else:
+                ids = []
+            payload = {
+                "items": [
+                    {"id": {"videoId": f"vid_{cid}"}, "snippet": {"channelId": cid}}
+                    for cid in ids
+                ]
+            }
+        elif endpoint == "channels":
+            ids = qs["id"].split(",")
+            payload = {"items": [api["channels"][cid] for cid in ids if cid in api["channels"]]}
+        elif endpoint == "playlistItems":
+            payload = {"items": api["uploads"].get(qs["playlistId"], [])}
+        elif endpoint == "videos":
+            ids = qs["id"].split(",")
+            payload = {"items": [api["videos"][vid] for vid in ids if vid in api["videos"]]}
+        else:
+            raise AssertionError(f"Unexpected endpoint: {endpoint}")
+        return FakeHTTPResponse(payload)
+
+    return fake_urlopen
+
+
+def test_request_retries_after_remote_disconnected(monkeypatch):
+    attempts = []
+    sleeps = []
+
+    def fake_urlopen(request, timeout=30):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+        return FakeHTTPResponse({"items": []})
+
+    monkeypatch.setattr(cy, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cy.time, "sleep", lambda seconds: sleeps.append(seconds))
+    quota = cy.QuotaTracker(max_search_calls=5, max_units=5)
+    client = cy.YouTubeClient("TEST_KEY", quota)
+    assert client.search_channels("query") == []
+    assert len(attempts) == 3
+    assert len(sleeps) == 2
+    assert 1.0 <= sleeps[0] <= 1.25
+    assert 2.0 <= sleeps[1] <= 2.25
+    assert quota.search_calls == 1
+
+    always_fail_attempts = []
+
+    def always_fail(request, timeout=30):
+        always_fail_attempts.append(1)
+        raise http.client.RemoteDisconnected("closed")
+
+    monkeypatch.setattr(cy, "urlopen", always_fail)
+    sleeps.clear()
+    with pytest.raises(cy.YouTubeAPIError):
+        client.search_channels("query two")
+    assert len(always_fail_attempts) == 4
+    assert len(sleeps) == 3
+
+
+def test_quota_exceeded_saves_checkpoint_and_exits_zero(tmp_path, monkeypatch, capsys):
+    now = cy.utc_now()
+    api = build_fake_api(now)
+    plan = cy.build_discovery_plan(5)
+    monkeypatch.setattr(cy, "urlopen", make_fake_api_urlopen(api, plan, fail_endpoint="playlistItems"))
+    monkeypatch.setenv("YOUTUBE_API_KEY", "TEST_KEY")
+
+    data_dir = tmp_path / "batch"
+    code = cy.main(
+        [
+            "--max-search-calls", "5",
+            "--target-channels", "10",
+            "--max-pages-per-channel", "1",
+            "--max-units", "9000",
+            "--output-dir", str(data_dir),
+            "--env-file", str(tmp_path / "missing.env"),
+        ]
+    )
+    assert code == 0
+    checkpoint_path = data_dir / "checkpoint.json"
+    assert checkpoint_path.exists()
+    with open(checkpoint_path, encoding="utf-8") as handle:
+        checkpoint = json.load(handle)
+    assert checkpoint["stage"] == "quota_exceeded"
+    assert len(checkpoint["selected_channels"]) == 10
+    assert checkpoint["processed_channel_ids"] == []
+    assert not (data_dir / "creators.csv").exists()
+    output = capsys.readouterr()
+    combined = output.out + output.err
+    assert "quota" in combined.lower()
+    assert str(checkpoint_path) in combined
+    assert "--resume" in combined
+
+
+def test_batch1_and_batch2_query_presets_have_zero_overlap():
+    batch1 = cy.build_discovery_plan(45, preset="batch1")
+    batch2 = cy.build_discovery_plan(35, preset="batch2")
+    assert len(batch1) == 45
+    assert len(batch2) == 35
+    queries1 = [spec["query"] for spec in batch1]
+    queries2 = [spec["query"] for spec in batch2]
+    assert len(set(queries1)) == 45
+    assert len(set(queries2)) == 35
+    assert set(queries1).isdisjoint(queries2)
+
+    gaming2 = [spec for spec in batch2 if spec["domain"] == "gaming_tech"]
+    lifestyle2 = [spec for spec in batch2 if spec["domain"] == "lifestyle"]
+    assert len(gaming2) == 23
+    assert len(lifestyle2) == 12
+    assert sum(1 for spec in batch2 if spec["band_hint"] == "50k-249,999") == 11
+    for spec in batch2:
+        expected_order = "date" if spec["band_hint"] in ("<10k", "10k-49,999") else "relevance"
+        assert spec["order"] == expected_order
+    with pytest.raises(ValueError):
+        cy.build_discovery_plan(36, preset="batch2")
+
+    parser = cy.build_parser()
+    batch2_defaults = cy.resolve_args(parser.parse_args(["--query-preset", "batch2"]))
+    assert batch2_defaults.max_search_calls == 35
+    assert batch2_defaults.max_units == 4000
+    batch1_defaults = cy.resolve_args(parser.parse_args([]))
+    assert batch1_defaults.max_search_calls == 45
+    assert batch1_defaults.max_units == 9000
+    assert batch1_defaults.output_dir == "data"
+
+
+def test_exclude_creators_csv_skips_existing_channel_ids(tmp_path, monkeypatch):
+    now = cy.utc_now()
+    api = build_fake_api(now)
+    plan = cy.build_discovery_plan(5)
+    monkeypatch.setattr(cy, "urlopen", make_fake_api_urlopen(api, plan))
+    monkeypatch.setenv("YOUTUBE_API_KEY", "TEST_KEY")
+
+    exclude_path = tmp_path / "existing_creators.csv"
+    exclude_path.write_text(
+        "channel_id,title\nG0a,Existing gaming\nL3,Existing lifestyle\n",
+        encoding="utf-8",
+    )
+    data_dir = tmp_path / "data_batch2"
+    code = cy.main(
+        [
+            "--max-search-calls", "5",
+            "--target-channels", "10",
+            "--max-pages-per-channel", "1",
+            "--max-units", "9000",
+            "--exclude-creators-csv", str(exclude_path),
+            "--output-dir", str(data_dir),
+            "--env-file", str(tmp_path / "missing.env"),
+        ]
+    )
+    assert code == 0
+    with open(data_dir / "creators.csv", newline="", encoding="utf-8") as handle:
+        creator_rows = list(csv.DictReader(handle))
+    channel_ids = {row["channel_id"] for row in creator_rows}
+    assert "G0a" not in channel_ids
+    assert "L3" not in channel_ids
+    assert channel_ids == {"G0b", "G1", "G2", "G3", "G4", "L0", "L1", "L2"}
+    with open(data_dir / "collection_meta.json", encoding="utf-8") as handle:
+        meta = json.load(handle)
+    assert meta["filter_drop_reasons"]["excluded_existing_creator"] == 2
+    with open(data_dir / "checkpoint.json", encoding="utf-8") as handle:
+        checkpoint = json.load(handle)
+    selected_ids = {row["channel_id"] for row in checkpoint["selected_channels"]}
+    assert "G0a" not in selected_ids
+    assert "L3" not in selected_ids

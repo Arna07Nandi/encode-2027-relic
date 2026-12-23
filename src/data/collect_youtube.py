@@ -7,8 +7,10 @@ Standard library only. Runs on Windows Python 3.10+ and Linux Python 3.12+.
 import argparse
 import csv
 import gzip
+import http.client
 import json
 import os
+import random
 import sys
 import time
 from collections import Counter
@@ -32,6 +34,14 @@ PAGINATION_SPAN_DAYS = 548  # about 18 months
 MIN_VIDEOS_BEFORE_EARLY_STOP = 50
 QUALITY_MIN_POSTS = 40
 QUALITY_MIN_SPAN_DAYS = 365
+DEFAULT_BATCH2_MAX_SEARCH_CALLS = 35
+DEFAULT_BATCH2_MAX_UNITS = 4000
+MAX_HTTP_ATTEMPTS = 4
+RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRY_BASE_DELAY = 1.0
+RETRY_MAX_DELAY = 8.0
+RETRY_JITTER_SECONDS = 0.25
+REMOTE_QUOTA_REASONS = frozenset({"quotaExceeded", "dailyLimitExceeded"})
 
 BAND_ORDER = ["<10k", "10k-49,999", "50k-249,999", "250k-999,999", "1M+"]
 DOMAIN_GAMING = "gaming_tech"
@@ -115,6 +125,89 @@ QUERY_BANK = {
     },
 }
 
+# Batch 2 top-up queries: strictly unique and disjoint from QUERY_BANK above.
+# Long-form friendly terms and slightly more mid-tier (50k-249,999) queries.
+BATCH2_QUERY_BANK = {
+    DOMAIN_GAMING: {
+        "<10k": [
+            "budget gaming setup guide",
+            "cheap pc build tutorial",
+            "gaming headset comparison",
+            "indie game review explained",
+        ],
+        "10k-49,999": [
+            "budget gaming pc build guide",
+            "gaming accessories comparison",
+            "affordable gaming setup tutorial",
+            "gaming chair comparison review",
+        ],
+        "50k-249,999": [
+            "pc hardware review explained",
+            "mechanical keyboard comparison review",
+            "gaming laptop review comparison",
+            "budget monitor buying guide",
+            "handheld gaming console review",
+            "gpu buying guide tutorial",
+            "budget gaming pc build tutorial",
+        ],
+        "250k-999,999": [
+            "gaming monitor comparison review",
+            "pc build guide explained",
+            "gaming mouse comparison review",
+            "console gaming review comparison",
+        ],
+        "1M+": [
+            "gaming setup tour explained",
+            "pc hardware deep dive",
+            "gaming keyboard comparison review",
+            "gaming pc build tutorial",
+        ],
+    },
+    DOMAIN_LIFESTYLE: {
+        "<10k": [
+            "beginner home workout guide",
+            "budget skincare routine tutorial",
+        ],
+        "10k-49,999": [
+            "high protein meal prep guide",
+            "healthy recipes tutorial explained",
+        ],
+        "50k-249,999": [
+            "full workout routine guide",
+            "meal prep for beginners explained",
+            "home workout tutorial for beginners",
+            "skincare routine deep dive",
+        ],
+        "250k-999,999": [
+            "healthy meal prep guide",
+            "fitness routine explained",
+        ],
+        "1M+": [
+            "full body workout guide",
+            "healthy lifestyle tips explained",
+        ],
+    },
+}
+
+BATCH2_BAND_SEQUENCE = {
+    DOMAIN_GAMING: [
+        "50k-249,999", "<10k", "10k-49,999",
+        "50k-249,999", "250k-999,999", "1M+",
+        "50k-249,999", "<10k", "10k-49,999",
+        "50k-249,999", "250k-999,999", "1M+",
+        "50k-249,999", "<10k", "10k-49,999",
+        "50k-249,999", "250k-999,999", "1M+",
+        "50k-249,999", "<10k", "10k-49,999",
+        "250k-999,999", "1M+",
+    ],
+    DOMAIN_LIFESTYLE: [
+        "50k-249,999", "<10k", "10k-49,999",
+        "50k-249,999", "250k-999,999", "1M+",
+        "50k-249,999", "<10k", "10k-49,999",
+        "50k-249,999", "250k-999,999", "1M+",
+    ],
+}
+
 CREATOR_FIELDS = [
     "channel_id",
     "title",
@@ -153,6 +246,10 @@ class QuotaExceededError(RuntimeError):
 
 class YouTubeAPIError(RuntimeError):
     """Raised when a YouTube API request fails. Never includes the API key."""
+
+
+class RemoteQuotaExceededError(RuntimeError):
+    """Raised when YouTube reports quotaExceeded or dailyLimitExceeded (HTTP 403)."""
 
 
 class QuotaTracker:
@@ -257,6 +354,22 @@ def load_api_key(env_path=".env"):
     return key
 
 
+def load_excluded_channel_ids(path):
+    csv_path = Path(path)
+    if not csv_path.exists():
+        raise EnvError(f"Exclude creators CSV not found: {csv_path}")
+    excluded = set()
+    with open(csv_path, "r", newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "channel_id" not in reader.fieldnames:
+            raise EnvError(f"Exclude creators CSV is missing a channel_id column: {csv_path}")
+        for row in reader:
+            channel_id = (row.get("channel_id") or "").strip()
+            if channel_id:
+                excluded.add(channel_id)
+    return excluded
+
+
 def subscriber_band(count):
     if count < 10_000:
         return "<10k"
@@ -273,8 +386,10 @@ def search_order_for_band(band):
     return "date" if band in ("<10k", "10k-49,999") else "relevance"
 
 
-def build_discovery_plan(max_search_calls=DEFAULT_MAX_SEARCH_CALLS):
+def build_discovery_plan(max_search_calls=DEFAULT_MAX_SEARCH_CALLS, preset="batch1"):
     """Build a deterministic, strictly unique query plan with ~65/35 split and all 5 bands."""
+    if preset not in ("batch1", "batch2"):
+        raise ValueError(f"Unknown query preset: {preset}")
     if max_search_calls <= 0:
         return []
     gaming_target = int(round(max_search_calls * DOMAIN_SPLIT[DOMAIN_GAMING]))
@@ -282,15 +397,25 @@ def build_discovery_plan(max_search_calls=DEFAULT_MAX_SEARCH_CALLS):
     plan = []
     seen_queries = set()
     for domain, count in ((DOMAIN_GAMING, gaming_target), (DOMAIN_LIFESTYLE, lifestyle_target)):
-        bank = QUERY_BANK[domain]
+        if preset == "batch1":
+            bank = QUERY_BANK[domain]
+            band_sequence = [BAND_ORDER[i % len(BAND_ORDER)] for i in range(count)]
+        else:
+            bank = BATCH2_QUERY_BANK[domain]
+            full_sequence = BATCH2_BAND_SEQUENCE[domain]
+            if count > len(full_sequence):
+                raise ValueError(
+                    f"Not enough unique queries for preset={preset} domain={domain}; "
+                    f"max is {len(full_sequence)} queries. Reduce --max-search-calls"
+                )
+            band_sequence = full_sequence[:count]
         per_band_cursor = {band: 0 for band in BAND_ORDER}
-        for i in range(count):
-            band = BAND_ORDER[i % len(BAND_ORDER)]
+        for band in band_sequence:
             cursor = per_band_cursor[band]
             options = bank[band]
             if cursor >= len(options):
                 raise ValueError(
-                    f"Not enough unique queries for domain={domain} band={band}; "
+                    f"Not enough unique queries for preset={preset} domain={domain} band={band}; "
                     f"reduce --max-search-calls"
                 )
             query = options[cursor]
@@ -304,6 +429,7 @@ def build_discovery_plan(max_search_calls=DEFAULT_MAX_SEARCH_CALLS):
                     "band_hint": band,
                     "query": query,
                     "order": search_order_for_band(band),
+                    "preset": preset,
                 }
             )
     return plan
@@ -319,6 +445,43 @@ def _to_int(value):
         return int(str(value))
     except (TypeError, ValueError):
         return None
+
+
+def _retry_delay(attempt):
+    """Return exponential backoff seconds with small jitter after a failed attempt."""
+    base = min(RETRY_MAX_DELAY, RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+    return base + random.uniform(0, RETRY_JITTER_SECONDS)
+
+
+def _describe_network_error(exc):
+    if isinstance(exc, URLError):
+        reason = getattr(exc, "reason", None) or exc
+        return f"URLError: {reason}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _http_error_reasons(exc):
+    """Extract YouTube error reasons from an HTTPError body without using the URL."""
+    try:
+        raw = exc.read()
+    except Exception:
+        return []
+    if not raw:
+        return []
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return []
+    reasons = []
+    for item in error.get("errors") or []:
+        if isinstance(item, dict) and item.get("reason"):
+            reasons.append(str(item["reason"]))
+    if error.get("status"):
+        reasons.append(str(error["status"]))
+    return reasons
 
 
 class YouTubeClient:
@@ -338,18 +501,42 @@ class YouTubeClient:
         query_items.append(("key", self.api_key))
         url = API_BASE + endpoint + "?" + urlencode(query_items)
         request = Request(url, headers={"Accept": "application/json"})
-        try:
-            with urlopen(request, timeout=self.timeout) as response:
-                raw = response.read()
-                headers = getattr(response, "headers", {}) or {}
-                if headers.get("Content-Encoding") == "gzip":
-                    raw = gzip.decompress(raw)
-        except HTTPError as exc:
-            # Never include the request URL because it contains the API key.
-            raise YouTubeAPIError(f"YouTube API {endpoint} failed with HTTP {exc.code}") from None
-        except URLError as exc:
-            reason = getattr(exc, "reason", "network error")
-            raise YouTubeAPIError(f"YouTube API {endpoint} network error: {reason}") from None
+        raw = None
+        for attempt in range(1, MAX_HTTP_ATTEMPTS + 1):
+            try:
+                with urlopen(request, timeout=self.timeout) as response:
+                    raw = response.read()
+                    headers = getattr(response, "headers", {}) or {}
+                    if headers.get("Content-Encoding") == "gzip":
+                        raw = gzip.decompress(raw)
+                break
+            except HTTPError as exc:
+                # Never include the request URL because it contains the API key.
+                if exc.code == 403:
+                    reasons = _http_error_reasons(exc)
+                    quota_reason = next((item for item in reasons if item in REMOTE_QUOTA_REASONS), None)
+                    if quota_reason:
+                        raise RemoteQuotaExceededError(
+                            f"YouTube API {endpoint} quota exceeded (HTTP 403, reason={quota_reason})"
+                        ) from None
+                    raise YouTubeAPIError(f"YouTube API {endpoint} failed with HTTP 403") from None
+                if exc.code in RETRYABLE_HTTP_STATUS:
+                    if attempt < MAX_HTTP_ATTEMPTS:
+                        time.sleep(_retry_delay(attempt))
+                        continue
+                    raise YouTubeAPIError(
+                        f"YouTube API {endpoint} failed with HTTP {exc.code} "
+                        f"after {MAX_HTTP_ATTEMPTS} attempts"
+                    ) from None
+                raise YouTubeAPIError(f"YouTube API {endpoint} failed with HTTP {exc.code}") from None
+            except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+                if attempt < MAX_HTTP_ATTEMPTS:
+                    time.sleep(_retry_delay(attempt))
+                    continue
+                raise YouTubeAPIError(
+                    f"YouTube API {endpoint} network error after {MAX_HTTP_ATTEMPTS} attempts: "
+                    f"{_describe_network_error(exc)}"
+                ) from None
         try:
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -722,9 +909,11 @@ def write_outputs(data_dir, state):
 
 
 def run_dry_run(args):
+    args = resolve_args(args)
     env = parse_env_file(args.env_file)
     key = (os.environ.get("YOUTUBE_API_KEY") or env.get("YOUTUBE_API_KEY") or "").strip()
-    plan = build_discovery_plan(args.max_search_calls)
+    preset = getattr(args, "query_preset", "batch1")
+    plan = build_discovery_plan(args.max_search_calls, preset=preset)
     collection_date_dt = utc_now()
     published_after = format_utc(collection_date_dt - timedelta(days=DISCOVERY_LOOKBACK_DAYS))
     gaming_count = sum(1 for spec in plan if spec["domain"] == DOMAIN_GAMING)
@@ -738,6 +927,10 @@ def run_dry_run(args):
 
     print("DRY RUN: validation only; no network requests were made.")
     print(f"env_file: {args.env_file}")
+    print(f"query_preset: {preset}")
+    print(f"output_dir: {args.output_dir}")
+    if args.exclude_creators_csv:
+        print(f"exclude_creators_csv: {args.exclude_creators_csv}")
     print(f"YOUTUBE_API_KEY: {'configured' if key else 'MISSING'}")
     print(f"collection_date_utc: {format_utc(collection_date_dt)}")
     print(f"published_after_utc: {published_after}")
@@ -761,58 +954,41 @@ def run_dry_run(args):
 
 
 def run_collection(args):
+    args = resolve_args(args)
     if args.dry_run:
         return run_dry_run(args)
 
     api_key = load_api_key(args.env_file)
-    data_dir = Path(args.data_dir)
+    data_dir = Path(args.output_dir)
     checkpoint_path = data_dir / "checkpoint.json"
+    excluded_ids = (
+        load_excluded_channel_ids(args.exclude_creators_csv)
+        if args.exclude_creators_csv
+        else set()
+    )
     state = None
     if args.resume and checkpoint_path.exists():
         state = load_checkpoint(checkpoint_path)
 
     if state is None:
         collection_date_dt = utc_now()
-        collection_date = format_utc(collection_date_dt)
-        published_after = format_utc(collection_date_dt - timedelta(days=DISCOVERY_LOOKBACK_DAYS))
-        queries = build_discovery_plan(args.max_search_calls)
+        queries = build_discovery_plan(args.max_search_calls, preset=args.query_preset)
         quota = QuotaTracker(args.max_search_calls, args.max_units)
-        client = YouTubeClient(api_key, quota)
-
-        domain_by_channel = {}
-        candidate_ids = []
-        seen = set()
-        for spec in queries:
-            found_ids = client.search_channels(
-                spec["query"],
-                order=spec.get("order", "relevance"),
-                published_after=published_after,
-            )
-            for channel_id in found_ids:
-                if channel_id not in seen:
-                    seen.add(channel_id)
-                    candidate_ids.append(channel_id)
-                    domain_by_channel[channel_id] = spec["domain"]
-
-        raw_items, missing_ids = fetch_channel_items(client, candidate_ids)
-        drop_reasons = Counter()
-        if missing_ids:
-            drop_reasons["channel_not_returned"] += len(missing_ids)
-        raw_by_id = {item.get("id"): item for item in raw_items if item.get("id")}
-        ordered_items = [raw_by_id[cid] for cid in candidate_ids if cid in raw_by_id]
-        filtered = filter_channels(ordered_items, collection_date_dt, domain_by_channel, drop_reasons)
-        selected = select_balanced_channels(filtered, args.target_channels)
-
         state = {
-            "version": 1,
-            "collection_date": collection_date,
+            "version": 2,
+            "query_preset": args.query_preset,
+            "collection_date": format_utc(collection_date_dt),
             "queries": queries,
-            "stage": "selected",
-            "selected_channels": selected,
+            "stage": "discovery",
+            "completed_queries": [],
+            "candidate_ids": [],
+            "domain_by_channel": {},
+            "excluded_channels_seen": [],
+            "selected_channels": [],
             "processed_channel_ids": [],
             "creators": [],
             "posts": [],
-            "filter_drop_reasons": dict(drop_reasons),
+            "filter_drop_reasons": {},
             "invalid_posts_skipped": 0,
             "quota": quota.to_dict(),
         }
@@ -821,9 +997,72 @@ def run_collection(args):
         collection_date_dt = parse_dt(state.get("collection_date"))
         if collection_date_dt is None:
             raise RuntimeError("Checkpoint is missing a valid collection_date")
+        if state.get("stage") == "quota_exceeded_discovery":
+            state["stage"] = "discovery"
+
+    if state.get("stage") == "discovery":
+        quota = QuotaTracker.from_dict(state.get("quota", {}), args.max_search_calls, args.max_units)
+        client = YouTubeClient(api_key, quota)
+        published_after = format_utc(collection_date_dt - timedelta(days=DISCOVERY_LOOKBACK_DAYS))
+        candidate_ids = state.setdefault("candidate_ids", [])
+        seen = set(candidate_ids)
+        domain_by_channel = state.setdefault("domain_by_channel", {})
+        completed_list = state.setdefault("completed_queries", [])
+        completed_set = set(completed_list)
+        excluded_seen = set(state.get("excluded_channels_seen", []))
+        drop_reasons = Counter(state.get("filter_drop_reasons", {}))
+        try:
+            for spec in state.get("queries", []):
+                if spec["query"] in completed_set:
+                    continue
+                found_ids = client.search_channels(
+                    spec["query"],
+                    order=spec.get("order", "relevance"),
+                    published_after=published_after,
+                )
+                for channel_id in found_ids:
+                    if channel_id in excluded_ids:
+                        if channel_id not in excluded_seen:
+                            excluded_seen.add(channel_id)
+                            drop_reasons["excluded_existing_creator"] += 1
+                        continue
+                    if channel_id not in seen:
+                        seen.add(channel_id)
+                        candidate_ids.append(channel_id)
+                        domain_by_channel[channel_id] = spec["domain"]
+                completed_set.add(spec["query"])
+                completed_list.append(spec["query"])
+                state["excluded_channels_seen"] = sorted(excluded_seen)
+                state["quota"] = quota.to_dict()
+                state["filter_drop_reasons"] = dict(drop_reasons)
+                save_checkpoint(checkpoint_path, state)
+
+            raw_items, missing_ids = fetch_channel_items(client, candidate_ids)
+            if missing_ids:
+                drop_reasons["channel_not_returned"] += len(missing_ids)
+            raw_by_id = {item.get("id"): item for item in raw_items if item.get("id")}
+            ordered_items = [raw_by_id[cid] for cid in candidate_ids if cid in raw_by_id]
+            filtered = filter_channels(ordered_items, collection_date_dt, domain_by_channel, drop_reasons)
+            selected = select_balanced_channels(filtered, args.target_channels)
+            state["selected_channels"] = selected
+            state["stage"] = "selected"
+            state["excluded_channels_seen"] = sorted(excluded_seen)
+            state["quota"] = quota.to_dict()
+            state["filter_drop_reasons"] = dict(drop_reasons)
+            save_checkpoint(checkpoint_path, state)
+        except RemoteQuotaExceededError as exc:
+            state["excluded_channels_seen"] = sorted(excluded_seen)
+            state["quota"] = quota.to_dict()
+            state["filter_drop_reasons"] = dict(drop_reasons)
+            state["stage"] = "quota_exceeded_discovery"
+            save_checkpoint(checkpoint_path, state)
+            print(f"STOPPED: {exc}")
+            print(f"Progress saved to checkpoint: {checkpoint_path}")
+            print("Run again with --resume to continue from the saved checkpoint.")
+            return 0
 
     if state.get("stage") != "completed":
-        quota = QuotaTracker.from_dict(state["quota"], args.max_search_calls, args.max_units)
+        quota = QuotaTracker.from_dict(state.get("quota", {}), args.max_search_calls, args.max_units)
         client = YouTubeClient(api_key, quota)
         processed = set(state.get("processed_channel_ids", []))
         creators = state.setdefault("creators", [])
@@ -831,33 +1070,54 @@ def run_collection(args):
         drop_reasons = Counter(state.get("filter_drop_reasons", {}))
         invalid_skipped = int(state.get("invalid_posts_skipped", 0))
         since_checkpoint = 0
+        try:
+            for channel in state.get("selected_channels", []):
+                channel_id = channel["channel_id"]
+                if channel_id in processed:
+                    continue
+                if channel_id in excluded_ids:
+                    processed.add(channel_id)
+                    state.setdefault("processed_channel_ids", []).append(channel_id)
+                    drop_reasons["excluded_existing_creator"] += 1
+                    continue
+                channel_posts, passed, reason, invalid_added = collect_channel_posts(
+                    client,
+                    channel,
+                    collection_date_dt,
+                    args.max_pages_per_channel,
+                )
+                invalid_skipped += invalid_added
+                processed.add(channel_id)
+                state.setdefault("processed_channel_ids", []).append(channel_id)
+                if passed:
+                    creators.append(build_creator_row(channel, channel_posts))
+                    posts.extend(channel_posts)
+                else:
+                    drop_reasons[reason] += 1
 
-        for channel in state.get("selected_channels", []):
-            channel_id = channel["channel_id"]
-            if channel_id in processed:
-                continue
-            channel_posts, passed, reason, invalid_added = collect_channel_posts(
-                client,
-                channel,
-                collection_date_dt,
-                args.max_pages_per_channel,
-            )
-            invalid_skipped += invalid_added
-            processed.add(channel_id)
-            state.setdefault("processed_channel_ids", []).append(channel_id)
-            if passed:
-                creators.append(build_creator_row(channel, channel_posts))
-                posts.extend(channel_posts)
-            else:
-                drop_reasons[reason] += 1
-
-            since_checkpoint += 1
-            if since_checkpoint >= CHECKPOINT_EVERY:
-                state["quota"] = quota.to_dict()
-                state["filter_drop_reasons"] = dict(drop_reasons)
-                state["invalid_posts_skipped"] = invalid_skipped
-                save_checkpoint(checkpoint_path, state)
-                since_checkpoint = 0
+                since_checkpoint += 1
+                if since_checkpoint >= CHECKPOINT_EVERY:
+                    state["quota"] = quota.to_dict()
+                    state["filter_drop_reasons"] = dict(drop_reasons)
+                    state["invalid_posts_skipped"] = invalid_skipped
+                    save_checkpoint(checkpoint_path, state)
+                    since_checkpoint = 0
+        except RemoteQuotaExceededError as exc:
+            state["quota"] = quota.to_dict()
+            state["filter_drop_reasons"] = dict(drop_reasons)
+            state["invalid_posts_skipped"] = invalid_skipped
+            state["stage"] = "quota_exceeded"
+            save_checkpoint(checkpoint_path, state)
+            print(f"STOPPED: {exc}")
+            print(f"Progress saved to checkpoint: {checkpoint_path}")
+            print("Run again with --resume to continue from the saved checkpoint.")
+            return 0
+        except QuotaExceededError:
+            state["quota"] = quota.to_dict()
+            state["filter_drop_reasons"] = dict(drop_reasons)
+            state["invalid_posts_skipped"] = invalid_skipped
+            save_checkpoint(checkpoint_path, state)
+            raise
 
         state["quota"] = quota.to_dict()
         state["filter_drop_reasons"] = dict(drop_reasons)
@@ -869,15 +1129,41 @@ def run_collection(args):
     return 0
 
 
+def resolve_args(args):
+    preset = getattr(args, "query_preset", "batch1")
+    if args.max_search_calls is None:
+        args.max_search_calls = (
+            DEFAULT_BATCH2_MAX_SEARCH_CALLS if preset == "batch2" else DEFAULT_MAX_SEARCH_CALLS
+        )
+    if args.max_units is None:
+        args.max_units = DEFAULT_BATCH2_MAX_UNITS if preset == "batch2" else DEFAULT_MAX_UNITS
+    if getattr(args, "output_dir", None) is None:
+        data_dir = getattr(args, "data_dir", None)
+        args.output_dir = data_dir if data_dir is not None else "data"
+    return args
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         description="Collect YouTube creator and post data for EnCode 2027 (Spend It Right)."
     )
-    parser.add_argument("--max-search-calls", type=int, default=DEFAULT_MAX_SEARCH_CALLS)
-    parser.add_argument("--max-units", type=int, default=DEFAULT_MAX_UNITS)
+    parser.add_argument("--max-search-calls", type=int, default=None)
+    parser.add_argument("--max-units", type=int, default=None)
     parser.add_argument("--target-channels", type=int, default=DEFAULT_TARGET_CHANNELS)
     parser.add_argument("--max-pages-per-channel", type=int, default=DEFAULT_MAX_PAGES_PER_CHANNEL)
-    parser.add_argument("--data-dir", default="data")
+    parser.add_argument("--output-dir", default=None, help="Directory for outputs and checkpoint (default: data).")
+    parser.add_argument("--data-dir", default=None, help="Deprecated alias for --output-dir.")
+    parser.add_argument(
+        "--exclude-creators-csv",
+        default=None,
+        help="Optional existing creators.csv; skip channel_ids already collected.",
+    )
+    parser.add_argument(
+        "--query-preset",
+        choices=("batch1", "batch2"),
+        default="batch1",
+        help="Discovery query preset (batch2 defaults to 35 searches and 4000 units).",
+    )
     parser.add_argument("--env-file", default=".env")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -885,10 +1171,10 @@ def build_parser():
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    args = resolve_args(build_parser().parse_args(argv))
     try:
         return run_collection(args)
-    except (EnvError, QuotaExceededError, YouTubeAPIError, RuntimeError) as exc:
+    except (EnvError, QuotaExceededError, YouTubeAPIError, RuntimeError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

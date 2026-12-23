@@ -15,3 +15,9 @@ build/
 *.safetensors
 *.zip
 data/checkpoint.json
+data/batch1/
+data/batch2/
+!data/creators.csv
+!data/posts.csv.gz
+!data/collection_meta.json
+!data/splits.json

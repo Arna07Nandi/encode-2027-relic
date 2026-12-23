@@ -1,0 +1,191 @@
+{
+  "anchor_utc": "2026-11-23T10:16:55Z",
+  "batch_count": 2,
+  "collection_date": "2026-12-23T10:16:55Z",
+  "collection_date_earliest": "2026-12-23T08:48:42Z",
+  "collection_date_latest": "2026-12-23T10:16:55Z",
+  "collection_date_source": "collection_date_latest",
+  "counts_by_domain": {
+    "gaming_tech": 281,
+    "lifestyle": 145
+  },
+  "counts_by_subscriber_band": {
+    "10k-49,999": 90,
+    "1M+": 87,
+    "250k-999,999": 86,
+    "50k-249,999": 73,
+    "<10k": 90
+  },
+  "eligibility_by_plan_date": [
+    {
+      "eligible_creators": 349,
+      "eligible_seen_creators": 313,
+      "eligible_unseen_creators": 36,
+      "plan_date": "2026-09-28T10:16:55Z"
+    },
+    {
+      "eligible_creators": 349,
+      "eligible_seen_creators": 313,
+      "eligible_unseen_creators": 36,
+      "plan_date": "2026-10-05T10:16:55Z"
+    },
+    {
+      "eligible_creators": 351,
+      "eligible_seen_creators": 314,
+      "eligible_unseen_creators": 37,
+      "plan_date": "2026-10-12T10:16:55Z"
+    },
+    {
+      "eligible_creators": 354,
+      "eligible_seen_creators": 318,
+      "eligible_unseen_creators": 36,
+      "plan_date": "2026-10-19T10:16:55Z"
+    },
+    {
+      "eligible_creators": 360,
+      "eligible_seen_creators": 325,
+      "eligible_unseen_creators": 35,
+      "plan_date": "2026-10-26T10:16:55Z"
+    }
+  ],
+  "eligibility_rule": {
+    "lag_days": 7,
+    "min_posts": 3,
+    "window_days": 28
+  },
+  "leakage_violations": 0,
+  "plan_dates": [
+    "2026-09-28T10:16:55Z",
+    "2026-10-05T10:16:55Z",
+    "2026-10-12T10:16:55Z",
+    "2026-10-19T10:16:55Z",
+    "2026-10-26T10:16:55Z"
+  ],
+  "seed": 42,
+  "seen_creator_count": 383,
+  "shorts_max_seconds": 60,
+  "split_post_counts": {
+    "excluded_post_anchor": 7822,
+    "final_test": 12952,
+    "train": 69659,
+    "tuning": 10502
+  },
+  "split_stats": {
+    "excluded_post_anchor": {
+      "creators": 421,
+      "non_ascii_title_share": 0.487216,
+      "non_ascii_titles": 3811,
+      "posts": 7822,
+      "seen_posts": 7208,
+      "shorts": 3903,
+      "shorts_share": 0.498977,
+      "unseen_posts": 614
+    },
+    "final_test": {
+      "creators": 420,
+      "non_ascii_title_share": 0.494673,
+      "non_ascii_titles": 6407,
+      "posts": 12952,
+      "seen_posts": 11869,
+      "shorts": 5946,
+      "shorts_share": 0.45908,
+      "unseen_posts": 1083
+    },
+    "train": {
+      "creators": 426,
+      "non_ascii_title_share": 0.437732,
+      "non_ascii_titles": 30492,
+      "posts": 69659,
+      "seen_posts": 63486,
+      "shorts": 29635,
+      "shorts_share": 0.42543,
+      "unseen_posts": 6173
+    },
+    "tuning": {
+      "creators": 396,
+      "non_ascii_title_share": 0.489526,
+      "non_ascii_titles": 5141,
+      "posts": 10502,
+      "seen_posts": 9616,
+      "shorts": 4772,
+      "shorts_share": 0.45439,
+      "unseen_posts": 886
+    }
+  },
+  "split_timestamps": {
+    "final_test_end_utc": "2026-11-23T10:16:55Z",
+    "final_test_start_utc": "2026-09-28T10:16:55Z",
+    "train_end_utc": "2026-08-03T10:16:55Z",
+    "tuning_end_utc": "2026-09-28T10:16:55Z",
+    "tuning_start_utc": "2026-08-03T10:16:55Z"
+  },
+  "split_windows": {
+    "excluded_post_anchor": {
+      "start_exclusive_utc": "2026-11-23T10:16:55Z"
+    },
+    "final_test": {
+      "end_inclusive_utc": "2026-11-23T10:16:55Z",
+      "start_inclusive_utc": "2026-09-28T10:16:55Z"
+    },
+    "train": {
+      "end_exclusive_utc": "2026-08-03T10:16:55Z"
+    },
+    "tuning": {
+      "end_exclusive_utc": "2026-09-28T10:16:55Z",
+      "start_inclusive_utc": "2026-08-03T10:16:55Z"
+    }
+  },
+  "total_creators": 426,
+  "total_posts": 100935,
+  "unseen_creator_count": 43,
+  "unseen_creator_ids": [
+    "UC-tqtjQNALfmYAKoj98lTkg",
+    "UC0eYzMXfJxYpzAsoABQJ0wQ",
+    "UC0oI44ZUVCqq4meNOOaKPTQ",
+    "UC0rEJ3mwhOTB4Y6ThdDaMIQ",
+    "UC0uAeNHLLuAovOTHI-aOZiQ",
+    "UC4wNKiA5LmE53cXr60s8dGQ",
+    "UC57RI0wPGjayQGPzCFfOmdg",
+    "UC5p9pr83Ely8kylP2_bQJaw",
+    "UC69X0dojjkYxggvGFDNWt_Q",
+    "UC8Av1tO-ha143nNYzxmf1Fg",
+    "UC9EGeHNUGvFocvu6qbUIMBg",
+    "UC9PBzalIcEQCsiIkq36PyUA",
+    "UCBPRoPdUwlrK48Fkrp5Y6fA",
+    "UCCbAEXrg2e4VxAm0Wgz4gzg",
+    "UCCya-YUszMuiTAR3lfYMuog",
+    "UCD0y51PJfvkZNe3y3FR5riw",
+    "UCD5wIJsjUUVEX8MZhzOlFHg",
+    "UCEPL07qzVsOcHd3sMUws65g",
+    "UCFsF0ttMjzaXsMcrFFa3imA",
+    "UCIKZgy_FhtAHpNPhSvZ-Jtg",
+    "UCIM9_5SnN_9Iuot-7wrjfCQ",
+    "UCOD8lPSrcmelzjAsRbE4fzg",
+    "UCU9rHRAeSzi--j1jkXQ47RA",
+    "UCUG__0w_9z0g_o3s1e6X8kQ",
+    "UCVl6ZdslZz2Zj-34bMJFPbg",
+    "UCZzV1zRj0oLYNv-GBSilJZw",
+    "UCcaWyZrrxMaTKtVDkexK9Ow",
+    "UCe-udlhK-c99taYGHw27bCg",
+    "UCfuwnVrJuKnqb-2hQZbctsQ",
+    "UCg8LTugCdsOLuwtd9n0d8kA",
+    "UCi0_2sEpmT6FKn5-y6_W3cA",
+    "UCl5ONzpjhTgGhReclTt8PeA",
+    "UClfBRfx8nkUj42XuscR9b4g",
+    "UCntnNj_IIaubD6V9K8N4i2Q",
+    "UCpKLl6dmc1ffuIbi80h6Mew",
+    "UCpQ34afVgk8cRQBjSJ1xuJQ",
+    "UCqjwEEdrK8Aww0A249_UJYQ",
+    "UCsSon23R4x0m8zirDK6003A",
+    "UCszwYkMD2fsZq0c4S0Zhxag",
+    "UCuPaJztXnzXcYZL_58kwO7g",
+    "UCurFp1JNysCHvM0RJl33R0Q",
+    "UCxKWs9Veh6iGV8KrQvIg5gg",
+    "UCxZpiAUuVlcNEEFEFAvNvFw"
+  ],
+  "unseen_ratio": 0.1,
+  "usual_result_rule": {
+    "lag_days": 7,
+    "window": 10
+  }
+}

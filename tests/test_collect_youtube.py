@@ -129,6 +129,88 @@ def test_quality_gate():
     assert cy.check_quality_gate(make_posts(40, 364)) == (False, "under_365_day_span")
 
 
+def test_discovery_plan_queries_unique_and_ordered():
+    plan = cy.build_discovery_plan(45)
+    assert len(plan) == 45
+    gaming = [spec for spec in plan if spec["domain"] == "gaming_tech"]
+    lifestyle = [spec for spec in plan if spec["domain"] == "lifestyle"]
+    assert len(gaming) == 29
+    assert len(lifestyle) == 16
+    assert len({spec["query"] for spec in plan}) == 45
+    assert len({spec["query"] for spec in gaming}) == 29
+    assert len({spec["query"] for spec in lifestyle}) == 16
+    for spec in plan:
+        expected_order = "date" if spec["band_hint"] in ("<10k", "10k-49,999") else "relevance"
+        assert spec["order"] == expected_order
+
+
+class PaginationStubClient:
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = 0
+
+    def list_playlist_items(self, playlist_id, page_token=None):
+        page = self.pages[self.calls]
+        self.calls += 1
+        return page
+
+
+def make_playlist_page(video_ids, published_dates, next_page_token=None):
+    items = [
+        {"contentDetails": {"videoId": vid, "videoPublishedAt": iso(dt)}}
+        for vid, dt in zip(video_ids, published_dates)
+    ]
+    page = {"items": items}
+    if next_page_token:
+        page["nextPageToken"] = next_page_token
+    return page
+
+
+def test_early_pagination_stop():
+    now = datetime(2026, 12, 23, tzinfo=timezone.utc)
+    page1_ids = [f"p1_{i:02d}" for i in range(50)]
+    page1_dates = [now - timedelta(days=i) for i in range(50)]
+    page2_ids = [f"p2_{i:02d}" for i in range(50)]
+    page2_dates = [now - timedelta(days=50 + i) for i in range(49)] + [now - timedelta(days=600)]
+    page3_ids = [f"p3_{i:02d}" for i in range(50)]
+    page3_dates = [now - timedelta(days=651 + i) for i in range(50)]
+    client = PaginationStubClient(
+        [
+            make_playlist_page(page1_ids, page1_dates, "page2"),
+            make_playlist_page(page2_ids, page2_dates, "page3"),
+            make_playlist_page(page3_ids, page3_dates, "page4"),
+        ]
+    )
+    ids = cy.fetch_upload_video_ids(client, "UU_test", now, max_pages=8)
+    assert client.calls == 2
+    assert len(ids) == 100
+    assert ids[0] == "p1_00" and ids[-1] == "p2_49"
+
+    # Do not stop on the first page when fewer than 50 videos are fetched.
+    short_client = PaginationStubClient(
+        [
+            make_playlist_page(
+                [f"s1_{i:02d}" for i in range(10)],
+                [now - timedelta(days=600)] * 10,
+                "page2",
+            ),
+            make_playlist_page(
+                [f"s2_{i:02d}" for i in range(50)],
+                [now - timedelta(days=i) for i in range(50)],
+                "page3",
+            ),
+            make_playlist_page(
+                [f"s3_{i:02d}" for i in range(50)],
+                [now - timedelta(days=i) for i in range(50)],
+                "page4",
+            ),
+        ]
+    )
+    short_ids = cy.fetch_upload_video_ids(short_client, "UU_test", now, max_pages=8)
+    assert short_client.calls == 2
+    assert len(short_ids) == 60
+
+
 def build_fake_api(now):
     channel_items = {}
     videos = {}
@@ -274,6 +356,9 @@ def test_outputs_and_quota_integrity(tmp_path, monkeypatch):
         qs = {key: values[0] for key, values in parse_qs(parsed.query).items()}
         assert qs.get("key") == "TEST_KEY"
         if endpoint == "search":
+            assert qs.get("type") == "video"
+            assert qs.get("relevanceLanguage") == "en"
+            assert qs.get("publishedAfter")
             q = qs.get("q")
             if q == gaming_query:
                 ids = api["gaming_ids"]
@@ -281,7 +366,12 @@ def test_outputs_and_quota_integrity(tmp_path, monkeypatch):
                 ids = api["lifestyle_ids"]
             else:
                 ids = []
-            payload = {"items": [{"id": {"channelId": cid}} for cid in ids]}
+            payload = {
+                "items": [
+                    {"id": {"videoId": f"vid_{cid}"}, "snippet": {"channelId": cid}}
+                    for cid in ids
+                ]
+            }
         elif endpoint == "channels":
             ids = qs["id"].split(",")
             payload = {"items": [api["channels"][cid] for cid in ids if cid in api["channels"]]}
@@ -303,7 +393,7 @@ def test_outputs_and_quota_integrity(tmp_path, monkeypatch):
             "--max-search-calls", "5",
             "--target-channels", "10",
             "--max-pages-per-channel", "1",
-            "--max-units", "8000",
+            "--max-units", "9000",
             "--data-dir", str(data_dir),
             "--env-file", str(tmp_path / "missing.env"),
         ]

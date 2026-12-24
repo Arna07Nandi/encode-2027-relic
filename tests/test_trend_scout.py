@@ -110,3 +110,4 @@ def test_trend_fit(tmp_path):
             pred["predicted_log_growth"][topic], rel=1e-9, abs=1e-9
         )
     assert loaded.predict_top10(t, before) == top10
+

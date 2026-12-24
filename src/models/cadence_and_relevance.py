@@ -20,6 +20,7 @@ def _to_utc(value):
 
 
 def _poisson_sf(lam, k):
+    # P(Poisson(lam) >= k)
     if k <= 0:
         return 1.0
     term = math.exp(-lam)
@@ -31,6 +32,7 @@ def _poisson_sf(lam, k):
 
 
 def estimate_delivery_probs(post_dates_before_d, plan_date):
+    """Return (p1, p2, p3) from posts strictly before plan_date."""
     plan_dt = _to_utc(plan_date)
     cutoffs = {
         28: plan_dt - timedelta(days=28),
@@ -82,6 +84,7 @@ def _cosine_similarity(brief_vec, doc_vec):
 
 
 def compute_brief_relevance(creator_posts_before_d, brief_text=None):
+    """Return per-creator relevance in [0.5, 1.5]."""
     if isinstance(creator_posts_before_d, dict):
         mapping = creator_posts_before_d
         single = False

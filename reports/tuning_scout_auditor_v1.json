@@ -1,0 +1,491 @@
+{
+  "benchmark": "tuning_scout_auditor_v1",
+  "generated_utc": "2026-12-24T07:37:29Z",
+  "scope": {
+    "excludes": [
+      "final_test",
+      "unseen_creator_ids"
+    ],
+    "seen_creators": 383,
+    "unseen_creators": 43,
+    "train_posts": 63486,
+    "tuning_posts": 9616,
+    "max_post_published_at_utc": "2026-09-28T10:15:14Z",
+    "tuning_end_utc": "2026-09-28T10:16:55Z",
+    "final_test_posts_loaded": 0,
+    "unseen_posts_loaded": 0
+  },
+  "seed": 42,
+  "trend_scout": {
+    "vocab": {
+      "top_k": 60,
+      "min_creators": 5,
+      "n_topics": 60,
+      "topics": [
+        "best",
+        "new",
+        "review",
+        "gaming",
+        "tips",
+        "budget",
+        "one",
+        "full",
+        "home",
+        "pro",
+        "day",
+        "build",
+        "life",
+        "free",
+        "guide",
+        "high",
+        "top",
+        "all",
+        "unboxing",
+        "tech",
+        "first",
+        "under",
+        "game",
+        "setup",
+        "time",
+        "test",
+        "pc",
+        "get",
+        "not",
+        "low",
+        "make",
+        "can",
+        "mini",
+        "back",
+        "cheap",
+        "buy",
+        "big",
+        "ultra",
+        "real",
+        "work",
+        "laptop",
+        "update",
+        "use",
+        "fast",
+        "good",
+        "phone",
+        "price",
+        "games",
+        "apple",
+        "comparison",
+        "after",
+        "ai",
+        "series",
+        "performance",
+        "air",
+        "fix",
+        "power",
+        "best gaming",
+        "max",
+        "no"
+      ]
+    },
+    "train_snapshots": 900,
+    "per_date": [
+      {
+        "date_utc": "2026-08-03T10:16:55Z",
+        "n_eligible_topics": 60,
+        "top_k_fastest": 12,
+        "model": {
+          "hits": 6,
+          "out_of": 10,
+          "spearman": 0.4254018533593832,
+          "top10": [
+            "use",
+            "work",
+            "fast",
+            "good",
+            "max",
+            "buy",
+            "not",
+            "ultra",
+            "day",
+            "can"
+          ]
+        },
+        "last_month_growth_baseline": {
+          "hits": 1,
+          "out_of": 10,
+          "spearman": -0.3748593340085851,
+          "top10": [
+            "all",
+            "one",
+            "life",
+            "guide",
+            "first",
+            "full",
+            "no",
+            "games",
+            "game",
+            "setup"
+          ]
+        },
+        "random_trend_baseline": {
+          "expected_hits": 2.0,
+          "out_of": 10,
+          "monte_carlo_mean": 1.995
+        }
+      },
+      {
+        "date_utc": "2026-08-10T10:16:55Z",
+        "n_eligible_topics": 60,
+        "top_k_fastest": 12,
+        "model": {
+          "hits": 4,
+          "out_of": 10,
+          "spearman": 0.46839312030085445,
+          "top10": [
+            "use",
+            "series",
+            "buy",
+            "good",
+            "best",
+            "work",
+            "price",
+            "max",
+            "after",
+            "ai"
+          ]
+        },
+        "last_month_growth_baseline": {
+          "hits": 2,
+          "out_of": 10,
+          "spearman": -0.33027217030849143,
+          "top10": [
+            "one",
+            "game",
+            "all",
+            "low",
+            "power",
+            "no",
+            "high",
+            "guide",
+            "not",
+            "games"
+          ]
+        },
+        "random_trend_baseline": {
+          "expected_hits": 2.0,
+          "out_of": 10,
+          "monte_carlo_mean": 1.995
+        }
+      },
+      {
+        "date_utc": "2026-08-17T10:16:55Z",
+        "n_eligible_topics": 60,
+        "top_k_fastest": 12,
+        "model": {
+          "hits": 3,
+          "out_of": 10,
+          "spearman": 0.2754970199907436,
+          "top10": [
+            "fast",
+            "time",
+            "big",
+            "max",
+            "after",
+            "performance",
+            "buy",
+            "air",
+            "series",
+            "under"
+          ]
+        },
+        "last_month_growth_baseline": {
+          "hits": 1,
+          "out_of": 10,
+          "spearman": -0.2231484183102029,
+          "top10": [
+            "all",
+            "not",
+            "one",
+            "ultra",
+            "no",
+            "game",
+            "use",
+            "low",
+            "high",
+            "power"
+          ]
+        },
+        "random_trend_baseline": {
+          "expected_hits": 2.0,
+          "out_of": 10,
+          "monte_carlo_mean": 1.995
+        }
+      },
+      {
+        "date_utc": "2026-08-24T10:16:55Z",
+        "n_eligible_topics": 60,
+        "top_k_fastest": 12,
+        "model": {
+          "hits": 4,
+          "out_of": 10,
+          "spearman": 0.2919590413293553,
+          "top10": [
+            "can",
+            "fast",
+            "performance",
+            "max",
+            "time",
+            "big",
+            "fix",
+            "comparison",
+            "after",
+            "new"
+          ]
+        },
+        "last_month_growth_baseline": {
+          "hits": 0,
+          "out_of": 10,
+          "spearman": -0.31676509564149996,
+          "top10": [
+            "use",
+            "work",
+            "life",
+            "all",
+            "low",
+            "one",
+            "not",
+            "home",
+            "game",
+            "no"
+          ]
+        },
+        "random_trend_baseline": {
+          "expected_hits": 2.0,
+          "out_of": 10,
+          "monte_carlo_mean": 1.995
+        }
+      },
+      {
+        "date_utc": "2026-08-31T10:16:55Z",
+        "n_eligible_topics": 60,
+        "top_k_fastest": 12,
+        "model": {
+          "hits": 7,
+          "out_of": 10,
+          "spearman": 0.420727979994443,
+          "top10": [
+            "can",
+            "comparison",
+            "time",
+            "first",
+            "big",
+            "make",
+            "performance",
+            "after",
+            "power",
+            "max"
+          ]
+        },
+        "last_month_growth_baseline": {
+          "hits": 1,
+          "out_of": 10,
+          "spearman": -0.24568276860899188,
+          "top10": [
+            "work",
+            "not",
+            "good",
+            "use",
+            "low",
+            "max",
+            "series",
+            "price",
+            "buy",
+            "back"
+          ]
+        },
+        "random_trend_baseline": {
+          "expected_hits": 2.0,
+          "out_of": 10,
+          "monte_carlo_mean": 1.995
+        }
+      }
+    ],
+    "mean_hits_per_10": {
+      "model": 4.8,
+      "last_month_growth_baseline": 1.0,
+      "random_trend_baseline": 2.0
+    },
+    "mean_spearman": {
+      "model": 0.3763958029949559,
+      "last_month_growth_baseline": -0.29814555737555426
+    }
+  },
+  "campaign_auditor": {
+    "tuning_draws": 20,
+    "sample_size": 50,
+    "tuning_draw_seed": 1001,
+    "train_draws": 8,
+    "train_draw_seed": 2025,
+    "methods": {
+      "model_full": {
+        "mean_hits_per_draw_out_of_10": 6.0,
+        "precision_at_10": 0.6,
+        "recall_at_10": 0.6,
+        "accuracy": 0.84,
+        "precision": 0.6,
+        "recall": 0.6,
+        "f1": 0.6,
+        "per_draw_hits_out_of_10": [
+          6,
+          6,
+          5,
+          6,
+          5,
+          7,
+          7,
+          6,
+          6,
+          8,
+          6,
+          6,
+          8,
+          5,
+          5,
+          7,
+          6,
+          6,
+          4,
+          5
+        ],
+        "recall_by_type": {
+          "spike": {
+            "hits_total": 13,
+            "total": 60,
+            "mean_hits_per_draw": 0.65,
+            "out_of": 3,
+            "recall": 0.21666666666666667
+          },
+          "deletion": {
+            "hits_total": 27,
+            "total": 60,
+            "mean_hits_per_draw": 1.35,
+            "out_of": 3,
+            "recall": 0.45
+          },
+          "topic_swap": {
+            "hits_total": 80,
+            "total": 80,
+            "mean_hits_per_draw": 4.0,
+            "out_of": 4,
+            "recall": 1.0
+          }
+        }
+      },
+      "model_views_only": {
+        "mean_hits_per_draw_out_of_10": 5.5,
+        "precision_at_10": 0.55,
+        "recall_at_10": 0.55,
+        "accuracy": 0.82,
+        "precision": 0.55,
+        "recall": 0.55,
+        "f1": 0.55,
+        "per_draw_hits_out_of_10": [
+          5,
+          4,
+          4,
+          7,
+          5,
+          5,
+          6,
+          6,
+          5,
+          7,
+          5,
+          6,
+          7,
+          5,
+          5,
+          8,
+          6,
+          5,
+          4,
+          5
+        ],
+        "recall_by_type": {
+          "spike": {
+            "hits_total": 8,
+            "total": 60,
+            "mean_hits_per_draw": 0.4,
+            "out_of": 3,
+            "recall": 0.13333333333333333
+          },
+          "deletion": {
+            "hits_total": 22,
+            "total": 60,
+            "mean_hits_per_draw": 1.1,
+            "out_of": 3,
+            "recall": 0.36666666666666664
+          },
+          "topic_swap": {
+            "hits_total": 80,
+            "total": 80,
+            "mean_hits_per_draw": 4.0,
+            "out_of": 4,
+            "recall": 1.0
+          }
+        }
+      },
+      "auditor_jump_baseline": {
+        "mean_hits_per_draw_out_of_10": 2.35,
+        "precision_at_10": 0.235,
+        "recall_at_10": 0.235,
+        "accuracy": 0.694,
+        "precision": 0.235,
+        "recall": 0.235,
+        "f1": 0.235,
+        "per_draw_hits_out_of_10": [
+          2,
+          3,
+          3,
+          3,
+          4,
+          4,
+          1,
+          4,
+          2,
+          3,
+          1,
+          0,
+          3,
+          1,
+          3,
+          3,
+          1,
+          2,
+          2,
+          2
+        ],
+        "recall_by_type": {
+          "spike": {
+            "hits_total": 18,
+            "total": 60,
+            "mean_hits_per_draw": 0.9,
+            "out_of": 3,
+            "recall": 0.3
+          },
+          "deletion": {
+            "hits_total": 12,
+            "total": 60,
+            "mean_hits_per_draw": 0.6,
+            "out_of": 3,
+            "recall": 0.2
+          },
+          "topic_swap": {
+            "hits_total": 17,
+            "total": 80,
+            "mean_hits_per_draw": 0.85,
+            "out_of": 4,
+            "recall": 0.2125
+          }
+        }
+      }
+    }
+  }
+}

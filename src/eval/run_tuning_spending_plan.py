@@ -22,6 +22,7 @@ from src.eval.tuning_plan_helpers import (
 
 
 def _views_per_lakh(per_method, spend_by_method=None):
+    # Fallback: compute from stored compact scores not available; return None.
     return None
 
 
@@ -39,9 +40,11 @@ def run_benchmark(data_dir="data", output_path="reports/tuning_spending_plan_v1.
     dynamic = run_dynamic_budget(ctx, budget=600_000)
 
     def summarize_clean(result):
+        # Add views_per_lakh using per-date total_spend from compact results.
         out = {}
         for method, views in result["per_method_views"].items():
             total_views = int(sum(views))
+            # spend not in per_method_views; approximate from per_date compact scores
             total_spend = 0
             for day in result["per_date"]:
                 if method in day["results"]:

@@ -50,11 +50,14 @@ def run_stress_benchmark(ctx, budget=1000000):
         inputs = prepare_inputs(ctx, d, posts_by_cid)
         eligible = inputs["eligible"]
         altered_ids, altered_posts = make_altered_history(ctx, eligible, d, seed)
+        # Build altered history map combined.
         altered_map = {}
         for cid in eligible:
             if cid in altered_posts:
                 altered_map[cid] = altered_posts[cid]
+        # Re-prepare inputs with altered history for all (non-altered use original).
         altered_inputs = prepare_inputs(ctx, d, posts_by_cid, altered_map=altered_map)
+        # baseline uses altered history? Baseline doesn't use history except? most_followed doesn't. Views altered earn 0 via altered_ids.
         date_results = {}
         alloc = most_followed_baseline(eligible, altered_inputs["subs"], budget=budget)
         score = evaluate_spending_plan_date(
@@ -63,6 +66,7 @@ def run_stress_benchmark(ctx, budget=1000000):
         date_results["most_followed_baseline"] = score
         per_method["most_followed_baseline"].append(score["total_views"])
 
+        # auditor off
         plan = solve_spending_plan(
             eligible,
             altered_inputs["subs"],
@@ -82,6 +86,7 @@ def run_stress_benchmark(ctx, budget=1000000):
         date_results["milp_auditor_off"] = score
         per_method["milp_auditor_off"].append(score["total_views"])
 
+        # auditor on
         plan = solve_spending_plan(
             eligible,
             altered_inputs["subs"],

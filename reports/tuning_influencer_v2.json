@@ -1,0 +1,139 @@
+{
+  "benchmark": "tuning_influencer_v2",
+  "generated_utc": "2026-12-24T06:25:44Z",
+  "scope": {
+    "excludes": [
+      "final_test",
+      "unseen_creator_ids"
+    ],
+    "seen_creators": 383,
+    "unseen_creators": 43,
+    "train_posts": 63486,
+    "tuning_posts": 9616,
+    "fit_train_posts": 54347,
+    "cqr_cal_posts": 9139,
+    "eligible_fit_train_posts": 49334,
+    "eligible_cqr_cal_posts": 9095,
+    "eligible_tuning_posts": 9544,
+    "eligible_tuning_creators": 351,
+    "training_row_cap": null,
+    "cqr_calibration_window_days": 56,
+    "bootstrap_replicates": 1000,
+    "folds": 5,
+    "max_history_posts": 3
+  },
+  "seed": 42,
+  "model_params": {
+    "n_estimators": 250,
+    "learning_rate": 0.05,
+    "num_leaves": 31,
+    "min_child_samples": 40,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "n_jobs": 1,
+    "random_state": 42,
+    "alphas": [
+      0.1,
+      0.5,
+      0.9
+    ]
+  },
+  "tuning_set": {
+    "rule": "seen tuning posts with >= 10 allowed priors <= t - 7d",
+    "n": 9544,
+    "n_creators": 351,
+    "min_prior_posts": 10,
+    "prior_same_set_for_all_models": true
+  },
+  "baseline": {
+    "n": 9544,
+    "mae": 1.0107780174276528,
+    "coverage": 0.777661357921207,
+    "coverage_in_band": true,
+    "mean_width": 3.000698518145174,
+    "width_reduction_pct": null,
+    "creator_bootstrap_ci": null,
+    "q10": -1.38720464442645,
+    "q90": 1.6134938737187237,
+    "n_train_targets": 58429
+  },
+  "models": {
+    "post_full_history": {
+      "n": 9544,
+      "mae": 0.944470994194796,
+      "coverage": 0.7874056999161777,
+      "coverage_in_band": true,
+      "mean_width": 2.849995653134079,
+      "width_reduction_pct": 5.022259453917059,
+      "creator_bootstrap_ci": {
+        "mean_improvement": 0.06630702323285687,
+        "ci_low": 0.03846476867215923,
+        "ci_high": 0.0934315244393469,
+        "clear_win": true,
+        "n_boot": 1000,
+        "seed": 42,
+        "n_creators": 351,
+        "n_posts": 9544
+      }
+    },
+    "plan_full_history": {
+      "n": 9544,
+      "mae": 0.9984746197267755,
+      "coverage": 0.7801760268231349,
+      "coverage_in_band": true,
+      "mean_width": 3.0118495248082207,
+      "width_reduction_pct": -0.3716136957983789,
+      "creator_bootstrap_ci": {
+        "mean_improvement": 0.012303397700877294,
+        "ci_low": -0.002873783450895896,
+        "ci_high": 0.026981707489133144,
+        "clear_win": false,
+        "n_boot": 1000,
+        "seed": 42,
+        "n_creators": 351,
+        "n_posts": 9544
+      }
+    },
+    "unseen_creator_5fold_full_history": {
+      "n": 9544,
+      "mae": 0.9515994424072673,
+      "coverage": 0.7778709136630344,
+      "coverage_in_band": true,
+      "mean_width": 2.8154951721945314,
+      "width_reduction_pct": 6.17200777854627,
+      "creator_bootstrap_ci": {
+        "mean_improvement": 0.05917857502038548,
+        "ci_low": 0.031503556501971064,
+        "ci_high": 0.08522611269325554,
+        "clear_win": true,
+        "n_boot": 1000,
+        "seed": 42,
+        "n_creators": 351,
+        "n_posts": 9544
+      }
+    },
+    "unseen_creator_5fold_max_history_posts_3": {
+      "n": 9544,
+      "mae": 0.9996540067324943,
+      "coverage": 0.7843671416596815,
+      "coverage_in_band": true,
+      "mean_width": 3.051537715356015,
+      "width_reduction_pct": -1.694245419971952,
+      "creator_bootstrap_ci": {
+        "mean_improvement": 0.01112401069515856,
+        "ci_low": -0.006424555936661027,
+        "ci_high": 0.029404513664661278,
+        "clear_win": false,
+        "n_boot": 1000,
+        "seed": 42,
+        "n_creators": 351,
+        "n_posts": 9544
+      }
+    }
+  },
+  "data_notes": {
+    "usual_result_rule": "median of latest 10 posts published >= 7 days before t; targets exist only with >= 10 allowed priors",
+    "text_representation": "TF-IDF (unigrams+bigrams, max_features=3000) + TruncatedSVD(n_components=16, random_state=42) fitted on fit_train + cqr_cal posts",
+    "cqr": "Adaptive Split CQR on direct residual quantiles with two regimes (high_history vs low_history_or_high_volatility)"
+  }
+}

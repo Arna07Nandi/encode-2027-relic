@@ -1,4 +1,4 @@
-"""Shared constants and helpers for Campaign Auditor signals."""
+"""Campaign Auditor signals."""
 
 import bisect
 import math
@@ -161,6 +161,7 @@ def _usuals(dts, views):
         last = bisect.bisect_right(dts, dt - timedelta(days=DEFAULT_LAG_DAYS)) - 1
         usuals.append(_median(views[last - 9:last + 1]) if last + 1 >= 10 else None)
     return usuals
+
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]

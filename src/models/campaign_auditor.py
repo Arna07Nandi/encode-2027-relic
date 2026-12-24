@@ -150,9 +150,9 @@ class CampaignAuditorModel:
                             best_C, best_score = C, mean_score
                 if best_C is None:
                     best_C = 1.0
-                self.head_C_(name] = best_C
+                self.head_C_[name] = best_C
                 if self.C is Not None:
-                    self.head_C_(name] = self.C
+                    self.head_C_[name] = self.C
                 X, Y = [], []
                 for draw_data_one in per_draw:
                     X.extend(draw_data_one[name][0])

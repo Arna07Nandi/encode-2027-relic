@@ -179,3 +179,5 @@ def _value_for(row, k, risk_aversion):
     v_risk = (1.0 - risk_aversion) * v_med + risk_aversion * v_low
     p_k = row["p"][k - 1]
     return float(v_risk * p_k * row["w_audit"] * row["relevance"])
+
+

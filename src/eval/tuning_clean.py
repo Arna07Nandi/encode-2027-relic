@@ -48,17 +48,26 @@ def run_clean_benchmark(ctx, budget, domain_filter=None, methods=None):
         for p in all_posts:
             if p["published_at"] < d:
                 posts_by_cid.setdefault(p["channel_id"], []).append(p)
+        # Filter eligible by domain.
         inputs = prepare_inputs(ctx, d, posts_by_cid)
         if domain_filter is not None:
             keep = [cid for cid in inputs["eligible"] if domains.get(cid) == domain_filter]
+            # Rebuild inputs restricted? Easier filter all maps.
             inputs = _filter_inputs(inputs, keep, ctx)
         eligible = inputs["eligible"]
+        # most followed baseline
+        if "most_followed" in methods or "most_followed_baseline" in methods:
+            key = "most_followed_baseline" if "most_followed_baseline" in methods else "most_followed"
+            pass
+        # We'll standardize method names externally; here use provided.
         date_results = {}
+        # baseline
         if "most_followed_baseline" in methods:
             alloc = most_followed_baseline(eligible, inputs["subs"], budget=budget)
             score = evaluate_spending_plan_date(alloc, inputs["subs"], inputs["future_posts"], budget=budget)
             date_results["most_followed_baseline"] = score
             per_method["most_followed_baseline"].append(score["total_views"])
+        # milp variants
         if "milp_full" in methods:
             plan = solve_spending_plan(
                 eligible,
@@ -127,4 +136,6 @@ def run_clean_benchmark(ctx, budget, domain_filter=None, methods=None):
             "wins": int(wins),
             "lift_pct": round(float(lift), 2),
         }
+    # aggregate views per lakh
+    # Need total spend; recompute not stored. We'll leave None? Better compute in runner.
     return {"per_date": per_date, "summary": summary, "per_method_views": per_method}

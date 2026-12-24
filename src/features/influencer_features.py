@@ -10,7 +10,11 @@ Invariants enforced here (see AGENTS.md):
   is used by any feature or by the target.
 - ``mode="post"`` uses the target post's duration, publish time, caption,
   tags and description plus an optional TF-IDF + SVD text representation
-  fitted strictly on training posts.
+  fitted strictly on training posts. Format features include duration_sec,
+  log1p_duration_sec, is_short (<= 60s), is_mid_length (61..600s), is_long
+  (> 600s), duration_ratio_to_creator_median, prior_same_format_count and
+  format_specific_prior_lift = log((median_prior_same_format_views + 1) /
+  (usual_result + 1)), all computed strictly from posts ``<= t - 7d``.
 - ``mode="plan"`` zeroes every post-specific column; it ignores future
   captions, durations, tags and future upload schedules.
 - ``max_history_posts`` caps the prior-post window used by history and
@@ -41,6 +45,7 @@ from src.data.prepare_splits import (
 
 LAG_DAYS = DEFAULT_LAG_DAYS
 USUAL_WINDOW = DEFAULT_WINDOW
+MID_MAX_SECONDS = 600.0
 ROLLING_WINDOWS = (3, 5, 10, 20)
 ROLLING_STATS = ("mean", "std", "iqr", "min", "max")
 RECENT_MOMENTUM_WINDOW = 3
@@ -56,6 +61,9 @@ TFIDF_NGRAM_RANGE = (1, 2)
 TEXT_RANDOM_STATE = 42
 HASHTAG_RE = re.compile(r"#(\w+)", re.UNICODE)
 
+FORMAT_LONG = 0
+FORMAT_SHORT = 1
+FORMAT_MID = 2
 
 # ---------------------------------------------------------------------------
 # Feature schema
@@ -83,10 +91,14 @@ SHARED_FEATURES = [
 
 POST_ONLY_BASE_FEATURES = [
     "duration_sec",
-    "log_duration",
+    "log1p_duration_sec",
     "is_short",
-    "matches_dominant_format",
+    "is_mid_length",
+    "is_long",
+    "duration_ratio_to_creator_median",
+    "prior_same_format_count",
     "format_specific_prior_lift",
+    "matches_dominant_format",
     "dow_sin",
     "dow_cos",
     "hour_sin",
@@ -110,7 +122,9 @@ POST_ONLY_FEATURES = POST_ONLY_BASE_FEATURES + TEXT_SVD_FEATURES
 FEATURE_NAMES = BASE_FEATURE_NAMES + TEXT_SVD_FEATURES
 INFLUENCER_INTEL_FEATURE_COUNT = len(FEATURE_NAMES)
 
-_POST_ONLY_BASE_INDEX = {name: i for i, name in enumerate(BASE_FEATURE_NAMES)}
+_POST_ONLY_BASE_INDEX = [
+    BASE_FEATURE_NAMES.index(name) for name in POST_ONLY_BASE_FEATURES
+]
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +287,17 @@ def _duration_seconds(value):
     return parse_duration_seconds(text)
 
 
+def _format_code(duration):
+    """0 = long (> 600s), 1 = short (<= 60s), 2 = mid (61..600s), -1 unknown."""
+    if duration is None:
+        return -1
+    if duration <= SHORTS_MAX_SECONDS:
+        return FORMAT_SHORT
+    if duration <= MID_MAX_SECONDS:
+        return FORMAT_MID
+    return FORMAT_LONG
+
+
 def _validate_max_history(max_history_posts):
     if max_history_posts is None:
         return None
@@ -295,7 +320,7 @@ def _validate_mode(mode):
 
 
 # ---------------------------------------------------------------------------
-# History index
+# History index (built once per history pool)
 # ---------------------------------------------------------------------------
 
 
@@ -308,11 +333,12 @@ def _group_by_creator(rows):
 
 
 def _build_history_index(history_by_creator, fallback_rows):
-    """Pre-sort each creator's posts and precompute numeric arrays.
+    """Pre-sort each creator's posts once and cache sorted arrays.
 
     ``history_by_creator`` maps creator id -> list of post mappings. When
     ``None``, ``fallback_rows`` is grouped by ``channel_id``. Timestamps are
-    seconds since the epoch so slicing stays exact.
+    seconds since the epoch and a Python list of timestamps is cached for
+    O(log n) bisect lookups without per-row array-to-list copies.
     """
     grouped = {}
     if history_by_creator is None:
@@ -351,12 +377,8 @@ def _build_history_index(history_by_creator, fallback_rows):
                 raise ValueError(f"Post for creator {cid} is missing 'view_count'")
             views = _non_negative_float(row["view_count"], "view_count")
             duration = _duration_seconds(row.get("duration"))
-            if duration is None:
-                fmt = -1
-                log_duration = float("nan")
-            else:
-                fmt = 1 if duration <= SHORTS_MAX_SECONDS else 0
-                log_duration = float(np.log1p(duration))
+            fmt = _format_code(duration)
+            log_duration = float(np.log1p(duration)) if duration is not None else float("nan")
             prepared.append(
                 (
                     dt.timestamp(),
@@ -369,14 +391,22 @@ def _build_history_index(history_by_creator, fallback_rows):
                 )
             )
         prepared.sort(key=lambda item: (item[0], item[1], item[2]))
+        secs = np.asarray([item[0] for item in prepared], dtype=np.float64)
         index[cid] = {
-            "secs": np.asarray([item[0] for item in prepared], dtype=np.float64),
+            "secs": secs,
+            "secs_list": secs.tolist(),
             "views": np.asarray([item[3] for item in prepared], dtype=np.float64),
             "log_views": np.asarray([item[4] for item in prepared], dtype=np.float64),
             "formats": np.asarray([item[5] for item in prepared], dtype=np.int8),
             "log_durs": np.asarray([item[6] for item in prepared], dtype=np.float64),
+            "gaps_days": np.diff(secs) / 86400.0 if secs.size > 1 else np.zeros(0),
         }
     return index
+
+
+def build_history_index(history_by_creator=None, fallback_rows=None):
+    """Public wrapper to build a reusable per-creator sorted history index."""
+    return _build_history_index(history_by_creator, fallback_rows)
 
 
 # ---------------------------------------------------------------------------
@@ -386,13 +416,14 @@ def _build_history_index(history_by_creator, fallback_rows):
 
 def _quantile_sorted(sorted_values, q):
     """Linear-interpolated quantile of an already sorted array."""
-    if sorted_values.size == 0:
+    count = int(sorted_values.size)
+    if count == 0:
         return 0.0
-    if sorted_values.size == 1:
+    if count == 1:
         return float(sorted_values[0])
-    position = float(q) * (sorted_values.size - 1)
+    position = float(q) * (count - 1)
     lower = int(np.floor(position))
-    upper = min(lower + 1, sorted_values.size - 1)
+    upper = min(lower + 1, count - 1)
     fraction = position - lower
     return float(
         sorted_values[lower] * (1.0 - fraction) + sorted_values[upper] * fraction
@@ -400,22 +431,22 @@ def _quantile_sorted(sorted_values, q):
 
 
 def _rolling_stats(values, window):
-    """Rolling log-view distribution stats for the last ``window`` allowed posts.
+    """Rolling log-view stats for the last ``window`` allowed posts.
 
-    The tail is sorted once; mean/std/min/max come from the slice and the IQR
-    from two lookups on that sorted copy (no ``np.percentile`` overhead).
+    The small tail slice is sorted once; min/max/IQR come from that sorted
+    copy via direct index lookups (no per-row ``np.percentile`` calls).
     """
     count = min(window, int(values.size))
     if count <= 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0
-    sample = values[-count:]
-    mean = float(np.mean(sample))
-    std = float(np.std(sample))
-    iqr = 0.0
+    ordered = np.sort(values[-count:])
+    mean = float(np.mean(ordered))
+    std = float(np.std(ordered))
     if count > 1:
-        ordered = np.sort(sample)
         iqr = _quantile_sorted(ordered, 0.75) - _quantile_sorted(ordered, 0.25)
-    return (mean, std, iqr, float(np.min(sample)), float(np.max(sample)))
+    else:
+        iqr = 0.0
+    return mean, std, iqr, float(ordered[0]), float(ordered[-1])
 
 
 def _median_or(values, default=0.0):
@@ -456,6 +487,26 @@ def _blank_history_values():
     return values
 
 
+def _empty_context():
+    return {
+        "n_allowed": 0,
+        "short_count": 0,
+        "mid_count": 0,
+        "long_count": 0,
+        "format_counts": {FORMAT_SHORT: 0, FORMAT_MID: 0, FORMAT_LONG: 0},
+        "format_medians": {},
+        "dominant": FORMAT_LONG,
+        "has_dominant": False,
+        "short_lift": 0.0,
+        "long_lift": 0.0,
+        "median_duration": 0.0,
+        "usual_for_features": 0.0,
+        "prior_secs": np.asarray([], dtype=np.float64),
+        "prior_formats": np.asarray([], dtype=np.int8),
+        "allowed_log_views": np.asarray([], dtype=np.float64),
+    }
+
+
 def _history_features(index_entry, t_dt, max_history_posts):
     """Shared history features, the usual result and per-format context.
 
@@ -467,32 +518,34 @@ def _history_features(index_entry, t_dt, max_history_posts):
         return _blank_history_values(), None, _empty_context(), np.asarray([], dtype=np.float64)
 
     secs = index_entry["secs"]
+    secs_list = index_entry["secs_list"]
     views = index_entry["views"]
     log_views = index_entry["log_views"]
     formats = index_entry["formats"]
     log_durs = index_entry["log_durs"]
+    gaps_days = index_entry["gaps_days"]
 
     # Appendix rule: full allowed history, independent of any cap.
-    full_allowed_end = int(bisect.bisect_right(secs.tolist(), cutoff_sec))
+    full_allowed_end = int(bisect.bisect_right(secs_list, cutoff_sec))
     if full_allowed_end >= USUAL_WINDOW:
         usual_result = float(np.median(views[full_allowed_end - USUAL_WINDOW : full_allowed_end]))
     else:
         usual_result = None
 
     # Prior window strictly before t; capped for the 3-post cold-start regime.
-    prior_end = int(bisect.bisect_left(secs.tolist(), t_sec))
+    prior_end = int(bisect.bisect_left(secs_list, t_sec))
     prior_start = 0 if max_history_posts is None else max(0, prior_end - max_history_posts)
-    prior_secs = secs[prior_start:prior_end]
-    prior_formats = formats[prior_start:prior_end]
+    allowed_end = (
+        int(bisect.bisect_right(secs_list, cutoff_sec, prior_start, prior_end))
+        if prior_start < prior_end
+        else prior_start
+    )
+    n_allowed = int(allowed_end - prior_start)
 
-    # Allowed (lag-filtered) view history inside the prior window.
-    allowed_end = prior_start + int(bisect.bisect_right(prior_secs.tolist(), cutoff_sec))
     allowed_views = views[prior_start:allowed_end]
     allowed_log_views = log_views[prior_start:allowed_end]
-    allowed_secs = secs[prior_start:allowed_end]
     allowed_formats = formats[prior_start:allowed_end]
     allowed_log_durs = log_durs[prior_start:allowed_end]
-    n_allowed = int(allowed_end - prior_start)
 
     if usual_result is not None:
         features_usual = usual_result
@@ -508,12 +561,12 @@ def _history_features(index_entry, t_dt, max_history_posts):
         values.extend(_rolling_stats(lifts, window))
 
     if n_allowed > 0:
-        recent_3 = _median_or(allowed_log_views[-RECENT_MOMENTUM_WINDOW :])
-        recent_10 = _median_or(allowed_log_views[-RECENT_LONG_WINDOW :])
+        recent_3 = _median_or(allowed_log_views[-RECENT_MOMENTUM_WINDOW:])
+        recent_10 = _median_or(allowed_log_views[-RECENT_LONG_WINDOW:])
         momentum = recent_3 - recent_10
-        recent_views = allowed_views[-min(USUAL_WINDOW, n_allowed) :]
+        recent_views = allowed_views[-min(USUAL_WINDOW, n_allowed):]
         frac_above = float(np.mean(recent_views > features_usual))
-        trend_values = allowed_log_views[-min(TREND_WINDOW, n_allowed) :]
+        trend_values = allowed_log_views[-min(TREND_WINDOW, n_allowed):]
     else:
         momentum = 0.0
         frac_above = 0.0
@@ -528,68 +581,99 @@ def _history_features(index_entry, t_dt, max_history_posts):
     )
 
     # Posting cadence & recency (timestamps only, strictly before t).
-    n_prior = int(prior_secs.size)
-    days_since_prev = float((t_sec - prior_secs[-1]) / 86400.0) if n_prior > 0 else -1.0
-    posts_last_7d = float(np.sum(prior_secs > t_sec - 7 * 86400.0))
-    posts_last_28d = float(np.sum(prior_secs > t_sec - 28 * 86400.0))
-    posts_last_90d = float(np.sum(prior_secs > t_sec - 90 * 86400.0))
-    median_gap = float(np.median(np.diff(prior_secs)) / 86400.0) if n_prior >= 2 else -1.0
-    span_days = float((allowed_secs[-1] - allowed_secs[0]) / 86400.0) if n_allowed >= 2 else 0.0
-    values.extend([days_since_prev, posts_last_7d, posts_last_28d, posts_last_90d, median_gap, float(n_allowed), span_days])
+    n_prior = int(prior_end - prior_start)
+    if n_prior > 0:
+        days_since_prev = (t_sec - secs_list[prior_end - 1]) / 86400.0
+        posts_last_7d = float(
+            prior_end - bisect.bisect_left(secs_list, t_sec - 7 * 86400.0, prior_start, prior_end)
+        )
+        posts_last_28d = float(
+            prior_end - bisect.bisect_left(secs_list, t_sec - 28 * 86400.0, prior_start, prior_end)
+        )
+        posts_last_90d = float(
+            prior_end - bisect.bisect_left(secs_list, t_sec - 90 * 86400.0, prior_start, prior_end)
+        )
+    else:
+        days_since_prev = -1.0
+        posts_last_7d = posts_last_28d = posts_last_90d = 0.0
+    if n_prior >= 2:
+        gap_slice = gaps_days[prior_start : prior_end - 1]
+        median_gap = float(np.median(gap_slice)) if gap_slice.size else -1.0
+    else:
+        median_gap = -1.0
+    span_days = (
+        (secs_list[allowed_end - 1] - secs_list[prior_start]) / 86400.0
+        if n_allowed >= 2
+        else 0.0
+    )
+    values.extend(
+        [
+            days_since_prev,
+            posts_last_7d,
+            posts_last_28d,
+            posts_last_90d,
+            median_gap,
+            float(n_allowed),
+            span_days,
+        ]
+    )
 
-    # Format baseline from allowed history.
+    # Format baseline from allowed history (all posts <= t - 7d).
     valid_mask = allowed_formats >= 0
-    valid_count = int(np.sum(valid_mask))
-    short_mask = (allowed_formats == 1) & valid_mask
-    long_mask = (allowed_formats == 0) & valid_mask
-    short_count = int(np.sum(short_mask))
-    long_count = int(np.sum(long_mask))
+    valid_count = int(np.count_nonzero(valid_mask))
+    short_count = int(np.count_nonzero(allowed_formats == FORMAT_SHORT))
+    mid_count = int(np.count_nonzero(allowed_formats == FORMAT_MID))
+    long_count = int(np.count_nonzero(allowed_formats == FORMAT_LONG))
+    format_counts = {
+        FORMAT_SHORT: short_count,
+        FORMAT_MID: mid_count,
+        FORMAT_LONG: long_count,
+    }
+    format_medians = {}
     if valid_count > 0:
         shorts_share = short_count / valid_count
-        short_lift = _median_or(lifts[short_mask]) if short_count > 0 else 0.0
-        long_lift = _median_or(lifts[long_mask]) if long_count > 0 else 0.0
+        short_lift = _median_or(lifts[allowed_formats == FORMAT_SHORT]) if short_count > 0 else 0.0
+        long_lift = _median_or(lifts[allowed_formats == FORMAT_LONG]) if long_count > 0 else 0.0
         gap = short_lift - long_lift if (short_count > 0 and long_count > 0) else 0.0
         median_log_duration = float(np.median(allowed_log_durs[valid_mask]))
-        dominant = 1 if short_count * 2 >= valid_count else 0
+        median_duration = float(np.expm1(median_log_duration))
+        dominant = max(
+            (FORMAT_SHORT, FORMAT_MID, FORMAT_LONG),
+            key=lambda code: (format_counts[code], code == FORMAT_SHORT),
+        )
         has_dominant = True
+        for code in (FORMAT_SHORT, FORMAT_MID, FORMAT_LONG):
+            if format_counts[code] > 0:
+                format_medians[code] = float(np.median(allowed_views[allowed_formats == code]))
     else:
         shorts_share = 0.0
         short_lift = 0.0
         long_lift = 0.0
         gap = 0.0
         median_log_duration = 0.0
-        dominant = 0
+        median_duration = 0.0
+        dominant = FORMAT_LONG
         has_dominant = False
     values.extend([shorts_share, median_log_duration, short_lift, long_lift, gap])
 
     context = {
         "n_allowed": n_allowed,
         "short_count": short_count,
+        "mid_count": mid_count,
         "long_count": long_count,
+        "format_counts": format_counts,
+        "format_medians": format_medians,
         "dominant": dominant,
         "has_dominant": has_dominant,
         "short_lift": short_lift,
         "long_lift": long_lift,
-        "prior_secs": prior_secs,
-        "prior_formats": prior_formats,
+        "median_duration": median_duration,
+        "usual_for_features": features_usual,
+        "prior_secs": secs[prior_start:prior_end],
+        "prior_formats": formats[prior_start:prior_end],
         "allowed_log_views": allowed_log_views,
     }
     return values, usual_result, context, allowed_log_views
-
-
-def _empty_context():
-    return {
-        "n_allowed": 0,
-        "short_count": 0,
-        "long_count": 0,
-        "dominant": 0,
-        "has_dominant": False,
-        "short_lift": 0.0,
-        "long_lift": 0.0,
-        "prior_secs": np.asarray([], dtype=np.float64),
-        "prior_formats": np.asarray([], dtype=np.int8),
-        "allowed_log_views": np.asarray([], dtype=np.float64),
-    }
 
 
 def _post_only_features(row, t_dt, context):
@@ -598,29 +682,42 @@ def _post_only_features(row, t_dt, context):
     description = str(row.get("description") or "")
     duration_sec = _duration_seconds(row.get("duration"))
     has_duration = duration_sec is not None
-    is_short = bool(has_duration and duration_sec <= SHORTS_MAX_SECONDS)
+    fmt = _format_code(duration_sec) if has_duration else -1
 
     if has_duration:
         log_duration = float(np.log1p(duration_sec))
-        is_short_value = 1.0 if is_short else 0.0
-        matches = 1.0 if (context["has_dominant"] and int(is_short) == context["dominant"]) else 0.0
-        if is_short and context["short_count"] > 0:
-            prior_lift = context["short_lift"]
-        elif (not is_short) and context["long_count"] > 0:
-            prior_lift = context["long_lift"]
+        is_short_value = 1.0 if fmt == FORMAT_SHORT else 0.0
+        is_mid_value = 1.0 if fmt == FORMAT_MID else 0.0
+        is_long_value = 1.0 if fmt == FORMAT_LONG else 0.0
+        median_duration = float(context.get("median_duration", 0.0))
+        duration_ratio = duration_sec / median_duration if median_duration > 0 else 0.0
+        same_format_count = int(context.get("format_counts", {}).get(fmt, 0))
+        median_same_format = context.get("format_medians", {}).get(fmt)
+        usual = float(context.get("usual_for_features", 0.0))
+        if median_same_format is not None:
+            prior_lift = float(np.log((median_same_format + 1.0) / (usual + 1.0)))
         else:
             prior_lift = 0.0
+        matches = (
+            1.0
+            if (context.get("has_dominant") and fmt == context.get("dominant"))
+            else 0.0
+        )
     else:
         duration_sec = 0.0
         log_duration = 0.0
         is_short_value = 0.0
-        matches = 0.0
+        is_mid_value = 0.0
+        is_long_value = 0.0
+        duration_ratio = 0.0
+        same_format_count = 0
         prior_lift = 0.0
+        matches = 0.0
 
     dow_angle = 2.0 * math.pi * t_dt.weekday() / 7.0
     hour_angle = 2.0 * math.pi * (t_dt.hour + t_dt.minute / 60.0) / 24.0
     if has_duration and context["prior_secs"].size > 0:
-        matching = np.where(context["prior_formats"] == (1 if is_short else 0))[0]
+        matching = np.where(context["prior_formats"] == fmt)[0]
         if matching.size > 0:
             latest_sec = float(context["prior_secs"][matching[-1]])
             days_since_same_format = (t_dt.timestamp() - latest_sec) / 86400.0
@@ -640,8 +737,12 @@ def _post_only_features(row, t_dt, context):
         float(duration_sec),
         log_duration,
         is_short_value,
-        matches,
+        is_mid_value,
+        is_long_value,
+        float(duration_ratio),
+        float(same_format_count),
         float(prior_lift),
+        matches,
         math.sin(dow_angle),
         math.cos(dow_angle),
         math.sin(hour_angle),
@@ -659,40 +760,28 @@ def _post_only_features(row, t_dt, context):
     ]
 
 
-def extract_base_features(
-    rows,
-    history_by_creator=None,
-    mode="post",
-    max_history_posts=None,
-):
-    """Extract the 70 non-text features for each target row.
-
-    Returns a dict with ``X`` (70 columns), ``feature_names``, ``meta``
-    (per-row usual result, target and regime metadata), ``mode`` and
-    ``max_history_posts``.
-    """
-    mode = _validate_mode(mode)
-    max_history_posts = _validate_max_history(max_history_posts)
-    rows = list(rows)
-    history_index = _build_history_index(history_by_creator, rows)
-    return _extract_with_index(rows, history_index, mode, max_history_posts)
-
-
 def _batched_history_features(rows, history_index, mode, max_history_posts):
-    """Compute history features for many rows, grouped by creator."""
-    order = sorted(
-        range(len(rows)),
-        key=lambda i: (str(rows[i]["channel_id"]), _coerce_dt(rows[i]["published_at"])),
-    )
+    """Compute features for many rows, processing rows grouped by creator."""
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError("Each target row must be a mapping")
+        if "channel_id" not in row or "published_at" not in row:
+            raise ValueError("Target row must contain 'channel_id' and 'published_at'")
+        if not str(row["channel_id"]).strip():
+            raise ValueError("Target row has an empty channel_id")
+        if "view_count" not in row:
+            raise ValueError("Target row is missing 'view_count'")
+
     grouped = {}
-    for position in order:
-        cid = str(rows[position]["channel_id"]).strip()
+    for position, row in enumerate(rows):
+        cid = str(row["channel_id"]).strip()
         grouped.setdefault(cid, []).append(position)
 
     vectors = np.zeros((len(rows), len(BASE_FEATURE_NAMES)), dtype=np.float64)
     meta = [None] * len(rows)
     for cid, positions in grouped.items():
         entry = history_index.get(cid)
+        positions.sort(key=lambda position: (_coerce_dt(rows[position]["published_at"]), position))
         for position in positions:
             row = rows[position]
             t_dt = _coerce_dt(row["published_at"])
@@ -723,7 +812,23 @@ def _batched_history_features(rows, history_index, mode, max_history_posts):
     return vectors, meta
 
 
-def _extract_with_index(rows, history_index, mode, max_history_posts):
+def extract_base_features(
+    rows,
+    history_by_creator=None,
+    mode="post",
+    max_history_posts=None,
+    history_index=None,
+):
+    """Extract the non-text features for each target row.
+
+    Returns a dict with ``X``, ``feature_names``, ``meta`` (per-row usual
+    result, target and regime metadata), ``mode`` and ``max_history_posts``.
+    """
+    mode = _validate_mode(mode)
+    max_history_posts = _validate_max_history(max_history_posts)
+    rows = list(rows)
+    if history_index is None:
+        history_index = _build_history_index(history_by_creator, rows)
     vectors, meta = _batched_history_features(rows, history_index, mode, max_history_posts)
     return {
         "X": vectors,
@@ -734,75 +839,20 @@ def _extract_with_index(rows, history_index, mode, max_history_posts):
     }
 
 
-def _legacy_extract_with_index(rows, history_index, mode, max_history_posts):
-    vectors = []
-    meta = []
-    for row in rows:
-        if not isinstance(row, Mapping):
-            raise ValueError("Each target row must be a mapping")
-        if "channel_id" not in row or "published_at" not in row:
-            raise ValueError("Target row must contain 'channel_id' and 'published_at'")
-        cid = str(row["channel_id"]).strip()
-        if not cid:
-            raise ValueError("Target row has an empty channel_id")
-        t_dt = _coerce_dt(row["published_at"])
-        if "view_count" not in row:
-            raise ValueError("Target row is missing 'view_count'")
-        views = _non_negative_float(row["view_count"], "view_count")
-
-        shared_values, usual_result, context, allowed_log_views = _history_features(
-            history_index.get(cid), t_dt, max_history_posts
-        )
-        if mode == "post":
-            post_values = _post_only_features(row, t_dt, context)
-        else:
-            post_values = [0.0] * len(POST_ONLY_BASE_FEATURES)
-        vectors.append(shared_values + post_values)
-        target = (
-            float(np.log((views + 1.0) / (usual_result + 1.0)))
-            if usual_result is not None
-            else None
-        )
-        meta.append(
-            {
-                "video_id": str(row.get("video_id") or ""),
-                "channel_id": cid,
-                "published_at": _format_utc(t_dt),
-                "view_count": views,
-                "usual_result": usual_result,
-                "target": target,
-                "n_allowed": int(context["n_allowed"]),
-                "volatility_ratio": _volatility_ratio(allowed_log_views),
-            }
-        )
-
-    matrix = (
-        np.asarray(vectors, dtype=np.float64)
-        if vectors
-        else np.zeros((0, len(BASE_FEATURE_NAMES)), dtype=np.float64)
-    )
-    return {
-        "X": matrix,
-        "feature_names": list(BASE_FEATURE_NAMES),
-        "meta": meta,
-        "mode": mode,
-        "max_history_posts": max_history_posts,
-    }
-
-
 def assemble_features(base_bundle, text_svd=None, mode=None):
-    """Append the 16 SVD columns and enforce plan-mode zeroing."""
+    """Append the SVD columns and enforce plan-mode zeroing."""
     if not isinstance(base_bundle, Mapping) or "X" not in base_bundle:
         raise ValueError("base_bundle must be a bundle returned by extract_base_features")
     bundle_mode = _validate_mode(mode if mode is not None else base_bundle.get("mode", "post"))
     base_x = np.asarray(base_bundle["X"], dtype=np.float64)
     if base_x.ndim != 2 or base_x.shape[1] != len(BASE_FEATURE_NAMES):
-        raise ValueError(f"base_bundle X must have {len(BASE_FEATURE_NAMES)} columns, got {base_x.shape}")
+        raise ValueError(
+            f"base_bundle X must have {len(BASE_FEATURE_NAMES)} columns, got {base_x.shape}"
+        )
     n_rows = base_x.shape[0]
-    post_indexes = [_POST_ONLY_BASE_INDEX[name] for name in POST_ONLY_BASE_FEATURES]
     base_x = base_x.copy()
     if bundle_mode == "plan":
-        base_x[:, post_indexes] = 0.0
+        base_x[:, _POST_ONLY_BASE_INDEX] = 0.0
         text_matrix = np.zeros((n_rows, TEXT_SVD_DIM), dtype=np.float64)
     else:
         if text_svd is None:
@@ -810,7 +860,9 @@ def assemble_features(base_bundle, text_svd=None, mode=None):
         else:
             text_matrix = np.asarray(text_svd, dtype=np.float64)
             if text_matrix.shape != (n_rows, TEXT_SVD_DIM):
-                raise ValueError(f"text_svd must have shape {(n_rows, TEXT_SVD_DIM)}, got {text_matrix.shape}")
+                raise ValueError(
+                    f"text_svd must have shape {(n_rows, TEXT_SVD_DIM)}, got {text_matrix.shape}"
+                )
     return {
         "X": np.hstack([base_x, text_matrix]),
         "feature_names": list(FEATURE_NAMES),
@@ -820,18 +872,27 @@ def assemble_features(base_bundle, text_svd=None, mode=None):
     }
 
 
-def extract_features(rows, history_by_creator=None, mode="post", max_history_posts=None, text_vectorizer=None):
+def extract_features(
+    rows,
+    history_by_creator=None,
+    mode="post",
+    max_history_posts=None,
+    text_vectorizer=None,
+    history_index=None,
+):
     """Extract the full feature matrix plus per-row metadata.
 
     ``text_vectorizer`` must be fitted on strictly training posts. In
     ``plan`` mode it is ignored and all post-specific columns are zeroed.
     """
     mode = _validate_mode(mode)
+    rows = list(rows)
     base_bundle = extract_base_features(
         rows,
         history_by_creator=history_by_creator,
         mode=mode,
         max_history_posts=max_history_posts,
+        history_index=history_index,
     )
     text_svd = None
     if mode == "post" and text_vectorizer is not None:

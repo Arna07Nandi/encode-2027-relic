@@ -1,51 +1,55 @@
 #!/usr/bin/env python3
-"""Tuning-only benchmark for Influencer Intel (EnCode 2027).
+"""Tuning-only benchmark v2 for Influencer Intel (EnCode 2027).
 
-Strictly excludes ``final_test`` and ``unseen_creator_ids``:
+Strictly tuning-only: ``final_test`` rows are never loaded or scored, and
+unseen creators (``unseen_creator_ids``) are excluded from the post pool.
 
-* loads ``data/creators.csv``, ``data/posts.csv.gz`` and ``data/splits.json``;
-* splits seen-creator ``train`` chronologically into ``fit_train`` (earlier)
-  and ``cqr_cal`` (the last 8 weeks of train: [train_end - 56d, train_end));
-* evaluates only on ``tuning`` posts of seen creators;
-* compares the usual-result baseline with ``InfluencerIntelModel`` in both
-  modes, plus a 5-fold creator-disjoint GroupKFold simulation of unseen
-  creators with full history and ``max_history_posts=3``.
+Workflow:
+* seen-creator ``train`` is split into ``fit_train`` and ``cqr_cal`` (the
+  last 8 weeks of train: ``[train_end - 56d, train_end)``);
+* models train on 100% of eligible seen-creator ``fit_train`` posts and
+  calibrate CQR on 100% of eligible seen-creator ``cqr_cal`` posts (eligible
+  means at least 10 allowed priors ``<= t - 7d``); no training-row cap;
+* all five models are scored on the exact same eligible seen-creator
+  ``tuning`` rows:
+    1. usual-result baseline (intervals from seen train targets),
+    2. ``InfluencerIntelModel(mode="post")`` - full history,
+    3. ``InfluencerIntelModel(mode="plan")`` - full history,
+    4. 5-fold creator GroupKFold CV (post mode, full history),
+    5. 5-fold creator GroupKFold CV (post mode, ``max_history_posts=3``);
+* each score reports ``n``, ``mae``, ``coverage``, ``coverage_in_band``,
+  ``mean_width``, ``width_reduction_pct`` and a 1,000x creator-bootstrap CI
+  (``mean_improvement``, ``ci_low``, ``ci_high``, ``clear_win``) against the
+  baseline on the same rows.
 
-Outputs a JSON report and a Markdown table to ``reports/tuning_influencer_v1.json``
-and prints both. Nothing under ``final_test`` and no unseen creator id is
-ever used for training, calibration or scoring.
+Writes ``reports/tuning_influencer_v2.json`` by default.
 """
 
 import argparse
 import json
-import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
+from sklearn.model_selection import GroupKFold
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.data.prepare_splits import (  # noqa: E402
-    compute_usual_result,
-    load_creators,
-    load_posts,
-    parse_dt,
-)
+from src.data.prepare_splits import load_creators, load_posts, parse_dt  # noqa: E402
 from src.eval.metrics import (  # noqa: E402
     compute_target,
     creator_bootstrap_ci,
     evaluate_influencer_intel,
 )
 from src.features.influencer_features import (  # noqa: E402
-    BASE_FEATURE_NAMES,
-    FEATURE_NAMES,
-    POST_ONLY_FEATURES,
     InfluencerTextVectorizer,
-    extract_features,
+    assemble_features,
+    build_history_index,
+    build_texts,
+    extract_base_features,
 )
 from src.models.influencer_intel import InfluencerIntelModel  # noqa: E402
 
@@ -54,7 +58,8 @@ CQR_CALIB_WINDOW_DAYS = 56
 N_BOOTSTRAP = 1000
 N_FOLDS = 5
 MAX_HISTORY_POSTS = 3
-MODEL_PARAMS = {"n_jobs": 2, "seed": SEED, "n_quantiles": 3, "num_iterations": 60}
+TARGET_MIN_PRIOR_POSTS = 10
+MODEL_PARAMS = {"n_jobs": 1, "seed": SEED, "n_quantiles": 3}
 
 
 # ---------------------------------------------------------------------------
@@ -62,8 +67,8 @@ MODEL_PARAMS = {"n_jobs": 2, "seed": SEED, "n_quantiles": 3, "num_iterations": 6
 # ---------------------------------------------------------------------------
 
 
-def load_rows(data_dir):
-    """Load creators and posts, returning (posts, seen_ids, unseen_ids, meta)."""
+def load_seen_posts(data_dir):
+    """Load seen-creator posts, seen creator ids, unseen count and splits."""
     data_dir = Path(data_dir)
     creator_rows = load_creators(data_dir)
     post_rows = load_posts(data_dir)
@@ -72,21 +77,21 @@ def load_rows(data_dir):
         raise FileNotFoundError(f"Missing splits file: {splits_path}")
     with open(splits_path, "r", encoding="utf-8") as handle:
         splits = json.load(handle)
+
+    unseen = {str(cid).strip() for cid in splits.get("unseen_creator_ids", [])}
     seen_ids = set()
-    unseen_ids = set()
     for row in creator_rows:
         cid = str(row.get("channel_id") or "").strip()
-        if not cid:
-            continue
-        if cid in set(splits.get("unseen_creator_ids", [])):
-            unseen_ids.add(cid)
-        else:
+        if cid and cid not in unseen:
             seen_ids.add(cid)
+
     posts = []
+    seen_posts = 0
     for row in post_rows:
         cid = str(row.get("channel_id") or "").strip()
         if cid not in seen_ids:
             continue
+        seen_posts += 1
         dt = parse_dt(row.get("published_at"))
         if dt is None:
             raise ValueError(f"Invalid published_at for post {row.get('video_id')}")
@@ -104,199 +109,149 @@ def load_rows(data_dir):
             }
         )
     posts.sort(key=lambda item: (item["published_at"], item["video_id"], item["channel_id"]))
-    return posts, seen_ids, unseen_ids, splits
+    return posts, seen_ids, len(unseen), splits
 
 
-def split_windows(posts, splits):
-    """Return (train, tuning, final_test) posts and the boundaries."""
+def split_train_tuning(posts, splits):
+    """Return seen-creator ``(train, tuning, train_end)``; final_test is ignored."""
     timestamps = splits["split_timestamps"]
     train_end = parse_dt(timestamps["train_end_utc"])
     tuning_end = parse_dt(timestamps["tuning_end_utc"])
-    final_test_start = parse_dt(timestamps["final_test_start_utc"])
-    anchor = parse_dt(timestamps["final_test_end_utc"])
-
-    def in_window(post, start, end, inclusive_start=True, inclusive_end=False):
-        if start is not None:
-            if inclusive_start:
-                if post["published_at"] < start:
-                    return False
-            else:
-                if post["published_at"] <= start:
-                    return False
-        if inclusive_end:
-            return post["published_at"] <= end
-        return post["published_at"] < end
-
-    train = [p for p in posts if in_window(p, None, train_end)]
-    tuning = [p for p in posts if in_window(p, train_end, tuning_end)]
-    final_test = [p for p in posts if in_window(p, tuning_end, anchor, inclusive_end=True)]
-    return train, tuning, final_test, train_end, tuning_end, final_test_start, anchor
+    if train_end is None or tuning_end is None:
+        raise ValueError("splits.json is missing train/tuning timestamps")
+    train = [post for post in posts if post["published_at"] < train_end]
+    tuning = [post for post in posts if train_end <= post["published_at"] < tuning_end]
+    return train, tuning, train_end
 
 
-def chronologically_split_train(train, calib_window_days=CQR_CALIB_WINDOW_DAYS):
+def chronologically_split_train(train, train_end, calib_window_days=CQR_CALIB_WINDOW_DAYS):
     """Split train into fit_train (earlier) and cqr_cal (last 8 weeks)."""
-    train = sorted(train, key=lambda post: (post["published_at"], post["video_id"], post["channel_id"]))
-    if not train:
-        raise ValueError("train split is empty")
-    train_end = max(post["published_at"] for post in train)
     calib_start = train_end - timedelta(days=calib_window_days)
     calib = [post for post in train if post["published_at"] >= calib_start]
     fit_train = [post for post in train if post["published_at"] < calib_start]
-    if not calib:
-        raise ValueError("cqr_cal is empty; train has fewer than 8 weeks of data")
     if not fit_train:
         raise ValueError("fit_train is empty")
+    if not calib:
+        raise ValueError("cqr_cal is empty; train has fewer than 8 weeks of data")
     return fit_train, calib
 
 
-def build_design(posts, history_by_creator, mode="post", max_history_posts=None, text_vectorizer=None):
-    """Feature matrix plus per-row metadata for a set of posts."""
-    bundle = extract_features(
-        posts,
-        history_by_creator=history_by_creator,
-        mode=mode,
-        max_history_posts=max_history_posts,
-        text_vectorizer=text_vectorizer,
-    )
-    meta = bundle["meta"]
-    X = bundle["X"]
-    keep = np.array([row["target"] is not None for row in meta], dtype=bool)
-    return X[keep], np.asarray([row["target"] for row in meta if row["target"] is not None], dtype=np.float64), [
-        row for row, keep_row in zip(meta, keep) if keep_row
-    ]
+# ---------------------------------------------------------------------------
+# Designs
+# ---------------------------------------------------------------------------
 
 
-def history_lookup(posts, max_history_posts=None):
-    """Map creator -> posts (full history for usual result; capped for features)."""
-    lookup = {}
-    for post in posts:
-        lookup.setdefault(post["channel_id"], []).append(post)
-    for cid in lookup:
-        lookup[cid].sort(key=lambda post: (post["published_at"], post["video_id"]))
-    return lookup
-
-
-def row_target_is_defined(posts):
-    """Keep only posts whose usual result exists (>= 10 allowed priors)."""
-    usuals = _usual_results_for_posts(posts)
-    return [post for post, usual in zip(posts, usuals) if usual is not None]
-
-
-def plan_design_from_post_design(post_bundle, max_history_posts=None):
-    """Derive a plan-mode design from a post-mode bundle.
-
-    Plan mode zeroes the post-specific columns (and the SVD columns) while
-    keeping the shared history features, so the expensive history computation
-    is done once.
-    """
-    X = post_bundle["X"]
-    post_indexes = [
-        BASE_FEATURE_NAMES.index(name)
-        for name in POST_ONLY_FEATURES[:19]
-    ]
-    X_plan = X.copy()
-    X_plan[:, post_indexes] = 0.0
-    X_plan[:, len(BASE_FEATURE_NAMES):] = 0.0
+def _arrays_from_bundle(bundle, meta):
     return {
-        "X": X_plan,
-        "feature_names": list(FEATURE_NAMES),
-        "meta": post_bundle["meta"],
-        "mode": "plan",
-        "max_history_posts": max_history_posts,
+        "X": np.asarray(bundle["X"], dtype=np.float64),
+        "y": np.asarray([row["target"] for row in meta], dtype=np.float64),
+        "n_allowed": np.asarray([row["n_allowed"] for row in meta], dtype=np.float64),
+        "volatility_ratio": np.asarray(
+            [row["volatility_ratio"] for row in meta], dtype=np.float64
+        ),
+        "meta": meta,
     }
 
 
-def _usual_results_for_posts(posts):
-    """Usual result for every post using that creator's sorted history.
+def build_designs(
+    posts,
+    history_index,
+    text_vectorizer,
+    caps=(None, MAX_HISTORY_POSTS),
+    include_plan=False,
+):
+    """Build eligible-row designs for each history cap on one post set.
 
-    Returns a list aligned with ``posts``; entries with fewer than 10 allowed
-    priors are ``None``.
+    Eligibility is ``meta["target"] is not None`` (>= 10 allowed priors
+    ``<= t - 7d``). The post-specific columns are built once per cap and plan
+    designs are derived by zeroing them (``assemble_features``).
     """
-    from src.features.influencer_features import _coerce_dt as _dt
+    texts_all = build_texts(posts)
+    designs = {}
+    for cap in caps:
+        base = extract_base_features(
+            posts,
+            mode="post",
+            max_history_posts=cap,
+            history_index=history_index,
+        )
+        meta_all = base["meta"]
+        keep = np.asarray([row["target"] is not None for row in meta_all], dtype=bool)
+        meta = [row for row, flag in zip(meta_all, keep) if flag]
+        base_x = np.asarray(base["X"], dtype=np.float64)[keep]
+        base_filtered = {
+            "X": base_x,
+            "feature_names": base["feature_names"],
+            "meta": meta,
+            "mode": "post",
+            "max_history_posts": cap,
+        }
+        texts_kept = [text for text, flag in zip(texts_all, keep) if flag]
+        text_svd = (
+            text_vectorizer.transform(texts_kept)
+            if text_vectorizer is not None
+            else None
+        )
+        post_bundle = assemble_features(base_filtered, text_svd=text_svd, mode="post")
+        designs[cap] = {"post": _arrays_from_bundle(post_bundle, meta)}
+        if include_plan and cap is None:
+            plan_bundle = assemble_features(base_filtered, text_svd=None, mode="plan")
+            designs[cap]["plan"] = _arrays_from_bundle(plan_bundle, meta)
+    return designs
 
-    by_creator = {}
-    for index, post in enumerate(posts):
-        by_creator.setdefault(post["channel_id"], []).append(index)
-    results = [None] * len(posts)
-    window = 10
-    for indexes in by_creator.values():
-        ordered = sorted(indexes, key=lambda i: (posts[i]["published_at"], posts[i]["video_id"]))
-        times = np.asarray([_dt(posts[i]["published_at"]).timestamp() for i in ordered], dtype=np.float64)
-        values = np.asarray([posts[i]["view_count"] for i in ordered], dtype=np.float64)
-        cutoff = times - 7 * 86400.0
-        # For each row, the allowed window is the last 10 entries with
-        # timestamp <= cutoff; compute it with a running pointer per row.
-        # A simple two-pointer approach: rows are sorted, so allowed sets
-        # grow monotonically.
-        import bisect
 
-        for position, index in enumerate(ordered):
-            end = bisect.bisect_right(times, cutoff[position])
-            if end >= window:
-                results[index] = float(np.median(values[end - window : end]))
-    return results
-
-
-def baseline_predictions(tuning_posts, train_posts):
-    """Usual-result baseline: 0.0 with [q10, q90] from train seen targets."""
-    train_targets = []
-    usuals = _usual_results_for_posts(train_posts)
-    for post, usual in zip(train_posts, usuals):
-        if usual is not None and usual >= 0:
-            train_targets.append(compute_target(post["view_count"], usual))
-    if not train_targets:
+def baseline_predictions(tuning_size, fit_design, cal_design):
+    """Usual-result baseline: 0.0 with [q10, q90] from seen train targets."""
+    train_targets = np.concatenate([fit_design["y"], cal_design["y"]])
+    if train_targets.size == 0:
         raise ValueError("No usable train targets for the usual-result baseline")
-    q10, q90 = np.quantile(np.asarray(train_targets), [0.10, 0.90])
-    y_pred = np.zeros(len(tuning_posts), dtype=np.float64)
-    y_low = np.full(len(tuning_posts), float(q10), dtype=np.float64)
-    y_high = np.full(len(tuning_posts), float(q90), dtype=np.float64)
-    return y_pred, y_low, y_high, float(q10), float(q90), len(train_targets)
+    q10, q90 = np.quantile(train_targets, [0.10, 0.90])
+    y_pred = np.zeros(tuning_size, dtype=np.float64)
+    y_low = np.full(tuning_size, float(q10), dtype=np.float64)
+    y_high = np.full(tuning_size, float(q90), dtype=np.float64)
+    return y_pred, y_low, y_high, float(q10), float(q90), int(train_targets.size)
 
 
 # ---------------------------------------------------------------------------
-# Evaluation helpers
+# Scoring
 # ---------------------------------------------------------------------------
 
 
 def score_predictions(y_true, y_pred, y_low, y_high, creator_ids, baseline=None):
-    """Metrics plus a creator-level bootstrap CI vs a baseline prediction."""
+    """Metrics plus width reduction and creator-bootstrap CI vs baseline."""
     metrics = evaluate_influencer_intel(y_true, y_pred, y_low, y_high)
     result = {
         "n": int(metrics["n"]),
-        "mae": metrics["mae"],
-        "coverage": metrics["coverage"],
-        "coverage_in_band": metrics["coverage_in_band"],
-        "mean_interval_width": metrics["mean_interval_width"],
-        "width_reduction_pct_vs_baseline": None,
-        "bootstrap_vs_baseline": None,
+        "mae": float(metrics["mae"]),
+        "coverage": float(metrics["coverage"]),
+        "coverage_in_band": bool(metrics["coverage_in_band"]),
+        "mean_width": float(metrics["mean_interval_width"]),
+        "width_reduction_pct": None,
+        "creator_bootstrap_ci": None,
     }
     if baseline is not None:
-        base_err = np.abs(np.asarray(baseline["y_true"], dtype=np.float64) - np.asarray(baseline["y_pred"], dtype=np.float64))
-        model_err = np.abs(np.asarray(y_true, dtype=np.float64) - np.asarray(y_pred, dtype=np.float64))
-        ci = creator_bootstrap_ci(
+        y_true = np.asarray(y_true, dtype=np.float64)
+        base_err = np.abs(y_true - np.asarray(baseline["y_pred"], dtype=np.float64))
+        model_err = np.abs(y_true - np.asarray(y_pred, dtype=np.float64))
+        result["creator_bootstrap_ci"] = creator_bootstrap_ci(
             creator_ids,
             base_err,
             model_err,
             n_boot=N_BOOTSTRAP,
             seed=SEED,
         )
-        result["bootstrap_vs_baseline"] = ci
         baseline_width = float(
             np.mean(
                 np.asarray(baseline["y_high"], dtype=np.float64)
                 - np.asarray(baseline["y_low"], dtype=np.float64)
             )
         )
-        model_width = metrics["mean_interval_width"]
-        result["width_reduction_pct_vs_baseline"] = (
-            100.0 * (baseline_width - model_width) / baseline_width if baseline_width > 0 else 0.0
+        result["width_reduction_pct"] = (
+            100.0 * (baseline_width - result["mean_width"]) / baseline_width
+            if baseline_width > 0
+            else 0.0
         )
-        result["baseline_mean_interval_width"] = baseline_width
     return result
-
-
-def createn_metrics(y_true, y_pred, y_low, y_high, creator_ids, baseline=None):
-    return score_predictions(y_true, y_pred, y_low, y_high, creator_ids, baseline)
 
 
 # ---------------------------------------------------------------------------
@@ -304,309 +259,223 @@ def createn_metrics(y_true, y_pred, y_low, y_high, creator_ids, baseline=None):
 # ---------------------------------------------------------------------------
 
 
+def _fit_and_predict(mode, fit_design, cal_design, eval_design):
+    model = InfluencerIntelModel(mode=mode, **MODEL_PARAMS)
+    model.fit(
+        fit_design["X"],
+        fit_design["y"],
+        cal_design["X"],
+        cal_design["y"],
+        n_allowed=cal_design["n_allowed"],
+        volatility_ratio=cal_design["volatility_ratio"],
+    )
+    y_pred, y_low, y_high = model.predict(
+        eval_design["X"],
+        n_allowed=eval_design["n_allowed"],
+        volatility_ratio=eval_design["volatility_ratio"],
+    )
+    return y_pred, y_low, y_high, model
+
+
+def _group_folds(creator_ids, n_folds=N_FOLDS):
+    """Deterministic creator-disjoint GroupKFold assignment."""
+    creators = sorted(set(creator_ids))
+    if len(creators) < n_folds:
+        raise ValueError(f"Need at least {n_folds} creators for GroupKFold, got {len(creators)}")
+    folds = {}
+    gkf = GroupKFold(n_splits=n_folds)
+    placeholder = np.zeros(len(creators), dtype=np.float64)
+    for fold_index, (_, test_idx) in enumerate(
+        gkf.split(placeholder, groups=np.asarray(creators, dtype=object))
+    ):
+        for position in test_idx:
+            folds[creators[int(position)]] = fold_index
+    return folds
+
+
+def _cross_validated_predictions(fit_design, cal_design, eval_design, fold_of, n_folds=N_FOLDS):
+    """Pool out-of-fold predictions; every eval row is predicted exactly once."""
+    fit_meta = fit_design["meta"]
+    cal_meta = cal_design["meta"]
+    eval_creators = [row["channel_id"] for row in eval_design["meta"]]
+    n_eval = len(eval_creators)
+    y_pred = np.zeros(n_eval, dtype=np.float64)
+    y_low = np.zeros(n_eval, dtype=np.float64)
+    y_high = np.zeros(n_eval, dtype=np.float64)
+    predicted = np.zeros(n_eval, dtype=bool)
+
+    for fold_index in range(n_folds):
+        held_out = {cid for cid, fold in fold_of.items() if fold == fold_index}
+        eval_mask = np.asarray([cid in held_out for cid in eval_creators], dtype=bool)
+        if not eval_mask.any():
+            continue
+        fit_mask = np.asarray(
+            [row["channel_id"] not in held_out for row in fit_meta], dtype=bool
+        )
+        cal_mask = np.asarray(
+            [row["channel_id"] not in held_out for row in cal_meta], dtype=bool
+        )
+        if not fit_mask.any() or not cal_mask.any():
+            raise ValueError(f"Fold {fold_index} has no training or calibration rows")
+        model = InfluencerIntelModel(mode="post", **MODEL_PARAMS)
+        model.fit(
+            fit_design["X"][fit_mask],
+            fit_design["y"][fit_mask],
+            cal_design["X"][cal_mask],
+            cal_design["y"][cal_mask],
+            n_allowed=cal_design["n_allowed"][cal_mask],
+            volatility_ratio=cal_design["volatility_ratio"][cal_mask],
+        )
+        fold_pred, fold_low, fold_high = model.predict(
+            eval_design["X"][eval_mask],
+            n_allowed=eval_design["n_allowed"][eval_mask],
+            volatility_ratio=eval_design["volatility_ratio"][eval_mask],
+        )
+        y_pred[eval_mask] = fold_pred
+        y_low[eval_mask] = fold_low
+        y_high[eval_mask] = fold_high
+        predicted[eval_mask] = True
+
+    if not predicted.all():
+        raise RuntimeError("Every tuning row must be predicted by exactly one fold")
+    return y_pred, y_low, y_high
+
+
 def run_benchmark(
     data_dir="data",
-    report_path="reports/tuning_influencer_v1.json",
-    n_boot=N_BOOTSTRAP,
+    report_path="reports/tuning_influencer_v2.json",
     verbose=True,
-    max_fit_posts=None,
 ):
-    posts, seen_ids, unseen_ids, splits = load_rows(data_dir)
-    train, tuning, final_test, train_end, tuning_end, final_test_start, anchor = split_windows(posts, splits)
-    del final_test  # final_test is never used in this tuning-only benchmark
-
-    fit_train, calib = chronologically_split_train(train)
-    if max_fit_posts is not None and len(fit_train) > max_fit_posts:
-        # Keep the most recent posts so the model sees the most recent behavior.
-        fit_train = fit_train[-max_fit_posts:]
-        print(f"[tuning] capped fit_train to {max_fit_posts} most recent posts", flush=True)
+    posts, seen_ids, unseen_count, splits = load_seen_posts(data_dir)
+    train, tuning, train_end = split_train_tuning(posts, splits)
+    fit_train, calib = chronologically_split_train(train, train_end)
     if verbose:
-        print(f"[tuning] fit_train={len(fit_train)} cqr_cal={len(calib)} tuning={len(tuning)}", flush=True)
-    if set(seen_ids) & unseen_ids:
-        raise AssertionError("seen/unseen creator overlap detected")
+        print(
+            f"[tuning] seen posts={len(posts)} fit_train={len(fit_train)} "
+            f"cqr_cal={len(calib)} tuning={len(tuning)}",
+            flush=True,
+        )
 
-    history_train = history_lookup(fit_train + calib)
-    history_full = history_lookup(train)
-    history_cold = history_lookup(train)
-
+    history_index = build_history_index(history_by_creator=_group_posts(train))
     text_vectorizer = InfluencerTextVectorizer()
-    train_texts = [f"{p['title']} {p['tags']}" for p in (fit_train + calib)]
-    text_vectorizer.fit(train_texts)
+    text_vectorizer.fit(build_texts(fit_train + calib))
 
-    # Training rows need a valid usual result, which comes from train history.
-    def usable_rows(post_list, history, mode="post", max_history_posts=None):
-        bundle = extract_features(
-            post_list,
-            history_by_creator=history,
-            mode=mode,
-            max_history_posts=max_history_posts,
-            text_vectorizer=text_vectorizer,
+    fit_designs = build_designs(
+        fit_train, history_index, text_vectorizer, include_plan=True
+    )
+    cal_designs = build_designs(
+        calib, history_index, text_vectorizer, include_plan=True
+    )
+    tune_designs = build_designs(
+        tuning, history_index, text_vectorizer, include_plan=True
+    )
+
+    fit_full = fit_designs[None]["post"]
+    cal_full = cal_designs[None]["post"]
+    tune_full = tune_designs[None]["post"]
+    tune_plan = tune_designs[None]["plan"]
+    tune_cold = tune_designs[MAX_HISTORY_POSTS]["post"]
+    fit_cold = fit_designs[MAX_HISTORY_POSTS]["post"]
+    cal_cold = cal_designs[MAX_HISTORY_POSTS]["post"]
+
+    y_true = tune_full["y"]
+    creator_ids = [row["channel_id"] for row in tune_full["meta"]]
+    if verbose:
+        print(
+            f"[tuning] eligible fit_train={fit_full['y'].size} "
+            f"cqr_cal={cal_full['y'].size} tuning={y_true.size}",
+            flush=True,
         )
-        meta = bundle["meta"]
-        keep = np.array([row["target"] is not None for row in meta], dtype=bool)
-        X = bundle["X"][keep]
-        y = np.asarray([row["target"] for row in meta if row["target"] is not None], dtype=np.float64)
-        n_allowed = np.asarray([row["n_allowed"] for row in meta if row["target"] is not None], dtype=np.float64)
-        vol = np.asarray([row["volatility_ratio"] for row in meta if row["target"] is not None], dtype=np.float64)
-        rows = [row for row, keep_row in zip(meta, keep) if keep_row]
-        return X, y, n_allowed, vol, rows
 
-    X_fit, y_fit, _, _, _ = usable_rows(fit_train, history_full, mode="post")
-    print(f"[tuning] post train design ready: {X_fit.shape}", flush=True)
-    X_cal, y_cal, cal_n_allowed, cal_vol, _ = usable_rows(calib, history_full, mode="post")
-    print(f"[tuning] post calib design ready: {X_cal.shape}", flush=True)
-    print("[tuning] deriving plan designs from post designs", flush=True)
-    post_fit_bundle = extract_features(
-        fit_train,
-        history_by_creator=history_full,
-        mode="post",
-        max_history_posts=None,
-        text_vectorizer=text_vectorizer,
+    base_pred, base_low, base_high, q10, q90, n_train_targets = baseline_predictions(
+        y_true.size, fit_full, cal_full
     )
-    post_cal_bundle = extract_features(
-        calib,
-        history_by_creator=history_full,
-        mode="post",
-        max_history_posts=None,
-        text_vectorizer=text_vectorizer,
-    )
-    plan_fit_bundle = plan_design_from_post_design(post_fit_bundle)
-    plan_cal_bundle = plan_design_from_post_design(post_cal_bundle)
-
-    def _meta_arrays(bundle):
-        meta = bundle["meta"]
-        keep = np.array([row["target"] is not None for row in meta], dtype=bool)
-        X = bundle["X"][keep]
-        y = np.asarray([row["target"] for row in meta if row["target"] is not None], dtype=np.float64)
-        n_allowed = np.asarray([row["n_allowed"] for row in meta if row["target"] is not None], dtype=np.float64)
-        vol = np.asarray([row["volatility_ratio"] for row in meta if row["target"] is not None], dtype=np.float64)
-        return X, y, n_allowed, vol
-
-    X_plan_fit, y_plan_fit, _, _ = _meta_arrays(plan_fit_bundle)
-    X_plan_cal, y_plan_cal, plan_n_allowed, plan_vol = _meta_arrays(plan_cal_bundle)
-    print(f"[tuning] plan designs ready: {X_plan_fit.shape} / {X_plan_cal.shape}", flush=True)
-
-    # Baseline on tuning rows with a valid target (seen creators only).
-    tuning_full = row_target_is_defined(tuning)
-    _, _, meta_full = build_design(
-        tuning_full,
-        history_lookup(train),
-        mode="post",
-        max_history_posts=None,
-        text_vectorizer=text_vectorizer,
-    )
-    y_true_full = np.asarray([row["target"] for row in meta_full], dtype=np.float64)
-    creator_ids_full = [row["channel_id"] for row in meta_full]
-
-    baseline_pred, baseline_low, baseline_high, q10, q90, n_baseline_targets = baseline_predictions(
-        meta_full, train
-    )
-    if len(baseline_pred) != len(y_true_full):
-        raise ValueError("Baseline predictions must align with the tuning targets")
-    baseline = {
-        "y_true": y_true_full,
-        "y_pred": baseline_pred,
-        "y_low": baseline_low,
-        "y_high": baseline_high,
-        "n_targets": n_baseline_targets,
-        "q10": q10,
-        "q90": q90,
-    }
+    baseline = {"y_pred": base_pred, "y_low": base_low, "y_high": base_high}
     baseline_score = score_predictions(
-        y_true_full, baseline_pred, baseline_low, baseline_high, creator_ids_full
+        y_true, base_pred, base_low, base_high, creator_ids, baseline=None
     )
+    baseline_score.update({"q10": q10, "q90": q90, "n_train_targets": n_train_targets})
 
     if verbose:
-        print("[tuning] fitting post/plan models on full allowed history", flush=True)
-    # Post mode model on full allowed history.
-    print(f"[tuning] fitting post model on {X_fit.shape[0]} train / {X_cal.shape[0]} calib rows", flush=True)
-    post_model = InfluencerIntelModel(mode="post", **MODEL_PARAMS)
-    post_model.fit(X_fit, y_fit, X_cal, y_cal, n_allowed=cal_n_allowed, volatility_ratio=cal_vol)
-    print("[tuning] building tuning post design", flush=True)
-    X_tune_post, y_tune_post, meta_tune_post = build_design(
-        tuning_full,
-        history_lookup(train),
-        mode="post",
-        max_history_posts=None,
-        text_vectorizer=text_vectorizer,
+        print("[tuning] fitting post model (full history)", flush=True)
+    post_pred, post_low, post_high, post_model = _fit_and_predict(
+        "post", fit_full, cal_full, tune_full
     )
-    print("[tuning] tuning post design ready", flush=True)
-    y_pred_post, y_low_post, y_high_post = post_model.predict(X_tune_post)
-    print(f"[tuning] post model fitted: n={len(X_fit)}", flush=True)
     post_score = score_predictions(
-        y_tune_post, y_pred_post, y_low_post, y_high_post, [row["channel_id"] for row in meta_tune_post], baseline=baseline
+        y_true, post_pred, post_low, post_high, creator_ids, baseline=baseline
     )
-
-    print("[tuning] fitting plan model", flush=True)
-    # Plan mode model on full allowed history.
-    plan_model = InfluencerIntelModel(mode="plan", **MODEL_PARAMS)
-    plan_model.fit(X_plan_fit, y_plan_fit, X_plan_cal, y_plan_cal, n_allowed=plan_n_allowed, volatility_ratio=plan_vol)
-    X_tune_plan, y_tune_plan, meta_tune_plan = build_design(
-        tuning_full,
-        history_lookup(train),
-        mode="plan",
-        max_history_posts=None,
-        text_vectorizer=text_vectorizer,
-    )
-    y_pred_plan, y_low_plan, y_high_plan = plan_model.predict(X_tune_plan)
-    print("[tuning] plan model fitted", flush=True)
-    plan_score = score_predictions(
-        y_tune_plan, y_pred_plan, y_low_plan, y_high_plan, [row["channel_id"] for row in meta_tune_plan], baseline=baseline
-    )
-
-    # 5-fold creator-disjoint GroupKFold simulation of unseen creators.
-    creator_ids = sorted({row["channel_id"] for row in meta_full})
-    rng = np.random.default_rng(SEED)
-    order = rng.permutation(len(creator_ids))
-    fold_of = {}
-    for fold_index in range(N_FOLDS):
-        members = order[fold_index :: N_FOLDS]
-        for position in members:
-            fold_of[creator_ids[int(position)]] = fold_index
-
-    cold_results = {}
-    full_results = {}
-    print(f"[tuning] running {N_FOLDS}-fold creator-disjoint CV for both history regimes", flush=True)
-
-    design_cache = {}
-
-    def design_for(post_list, history, max_history, mode="post"):
-        """Feature design for a list of posts with a specific history and cap.
-
-        Results are cached by a content hash of the posts and the history pool
-        so repeated folds do not recompute the same design.
-        """
-        key = (
-            id(history),
-            mode,
-            max_history,
-            len(post_list),
-            tuple(post["video_id"] for post in post_list[:50]),
-        )
-        if key in design_cache:
-            return design_cache[key]
-        bundle = extract_features(
-            post_list,
-            history_by_creator=history,
-            mode=mode,
-            max_history_posts=max_history,
-            text_vectorizer=text_vectorizer,
-        )
-        meta = bundle["meta"]
-        keep = np.array([row["target"] is not None for row in meta], dtype=bool)
-        X = bundle["X"][keep]
-        y = np.asarray([row["target"] for row in meta if row["target"] is not None], dtype=np.float64)
-        n_allowed = np.asarray([row["n_allowed"] for row in meta if row["target"] is not None], dtype=np.float64)
-        vol = np.asarray([row["volatility_ratio"] for row in meta if row["target"] is not None], dtype=np.float64)
-        result = (X, y, n_allowed, vol, [row for row, keep_row in zip(meta, keep) if keep_row])
-        design_cache[key] = result
-        return result
-
-    # Cache the base design per (history pool, cap, mode). The 5-fold loop only
-    # changes which creators are held out, so the full-history design for the
-    # training pool is rebuilt once per fold; cold-start designs are cached by
-    # cap to avoid repeated TF-IDF passes.
-    for label, max_history in (("full_history", None), ("max_history_3", MAX_HISTORY_POSTS)):
-        fold_scores = []
-        for fold_index in range(N_FOLDS):
-            held_out = {cid for cid, fold in fold_of.items() if fold == fold_index}
-            train_posts = [p for p in fit_train + calib if p["channel_id"] not in held_out]
-            calib_posts = [p for p in calib if p["channel_id"] not in held_out]
-            eval_posts = [p for p in tuning if p["channel_id"] in held_out]
-            if not eval_posts:
-                continue
-            history = history_lookup(train_posts + calib_posts)
-            # Evaluation features use every creator's posts as history (the
-            # held-out creators are only excluded from fitting/calibration),
-            # which keeps their own recent posts available as allowed priors.
-            eval_history = history_lookup(fit_train + calib)
-            X_fit_f, y_fit_f, _, _, _ = usable_rows(train_posts, history, mode="post", max_history_posts=max_history)
-            X_cal_f, y_cal_f, cal_n_f, cal_vol_f, _ = usable_rows(calib_posts, history, mode="post", max_history_posts=max_history)
-            # Design for the held-out fold.
-            X_eval, y_eval, _n_eval, _vol_eval, meta_eval = design_for(eval_posts, eval_history, max_history, mode="post")
-            if len(y_eval) == 0:
-                # No held-out post has a valid target; skip this fold.
-                continue
-            model = InfluencerIntelModel(mode="post", **MODEL_PARAMS)
-            model.fit(X_fit_f, y_fit_f, X_cal_f, y_cal_f, n_allowed=cal_n_f, volatility_ratio=cal_vol_f)
-            if verbose:
-                print(
-                    f"[tuning] fold {fold_index + 1}/{N_FOLDS} ({label}) done: "
-                    f"n={len(y_eval)}",
-                    flush=True,
-                )
-            y_pred, y_low, y_high = model.predict(X_eval)
-            # Baseline for this fold: usual result from the fold's train history.
-            fold_baseline = {"y_true": y_eval, "y_pred": np.zeros(len(y_eval)), "y_low": np.full(len(y_eval), q10), "y_high": np.full(len(y_eval), q90)}
-            fold_scores.append(
-                score_predictions(
-                    y_eval,
-                    y_pred,
-                    y_low,
-                    y_high,
-                    [row["channel_id"] for row in meta_eval],
-                    baseline=fold_baseline,
-                )
-            )
-        def aggregate(fold_scores):
-            if not fold_scores:
-                return {"n_folds": 0, "n": 0}
-            n = sum(score["n"] for score in fold_scores)
-            return {
-                "n_folds": len(fold_scores),
-                "n": n,
-                "mae": float(np.mean([score["mae"] for score in fold_scores])),
-                "coverage": float(np.mean([score["coverage"] for score in fold_scores])),
-                "coverage_in_band": bool(all(score["coverage_in_band"] for score in fold_scores)),
-                "mean_interval_width": float(np.mean([score["mean_interval_width"] for score in fold_scores])),
-                "width_reduction_pct_vs_baseline": float(
-                    np.mean([score["width_reduction_pct_vs_baseline"] or 0.0 for score in fold_scores])
-                ),
-            }
-        cold_results[label] = aggregate(fold_scores)
-        full_results[label] = fold_scores
 
     if verbose:
-        print("[tuning] writing report", flush=True)
+        print("[tuning] fitting plan model (full history)", flush=True)
+    plan_pred, plan_low, plan_high, plan_model = _fit_and_predict(
+        "plan", fit_designs[None]["plan"], cal_designs[None]["plan"], tune_plan
+    )
+    plan_score = score_predictions(
+        y_true, plan_pred, plan_low, plan_high, creator_ids, baseline=baseline
+    )
+
+    fold_of = _group_folds(list(seen_ids))
+    cv_scores = {}
+    for label, fit_design, cal_design, eval_design in (
+        ("unseen_creator_5fold_full_history", fit_full, cal_full, tune_full),
+        (
+            "unseen_creator_5fold_max_history_posts_3",
+            fit_cold,
+            cal_cold,
+            tune_cold,
+        ),
+    ):
+        if verbose:
+            print(f"[tuning] running 5-fold GroupKFold CV: {label}", flush=True)
+        cv_pred, cv_low, cv_high = _cross_validated_predictions(
+            fit_design, cal_design, eval_design, fold_of
+        )
+        cv_scores[label] = score_predictions(
+            y_true, cv_pred, cv_low, cv_high, creator_ids, baseline=baseline
+        )
+
+    model_params = post_model.metadata.get("model_params", dict(MODEL_PARAMS))
     report = {
-        "benchmark": "tuning_influencer_v1",
+        "benchmark": "tuning_influencer_v2",
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "scope": {
             "excludes": ["final_test", "unseen_creator_ids"],
             "seen_creators": len(seen_ids),
-            "unseen_creators": len(unseen_ids),
+            "unseen_creators": unseen_count,
             "train_posts": len(train),
             "tuning_posts": len(tuning),
             "fit_train_posts": len(fit_train),
             "cqr_cal_posts": len(calib),
+            "eligible_fit_train_posts": int(fit_full["y"].size),
+            "eligible_cqr_cal_posts": int(cal_full["y"].size),
+            "eligible_tuning_posts": int(y_true.size),
+            "eligible_tuning_creators": len(set(creator_ids)),
+            "training_row_cap": None,
             "cqr_calibration_window_days": CQR_CALIB_WINDOW_DAYS,
-            "bootstrap_replicates": n_boot,
+            "bootstrap_replicates": N_BOOTSTRAP,
             "folds": N_FOLDS,
             "max_history_posts": MAX_HISTORY_POSTS,
         },
         "seed": SEED,
-        "model_params": MODEL_PARAMS,
-        "data_notes": {
-            "usual_result_rule": "median of latest 10 posts published >= 7 days before t; targets exist only with >= 10 allowed priors",
-            "text_representation": "TF-IDF (unigrams+bigrams, max_features=3000) + TruncatedSVD(n_components=16, random_state=42) fitted on fit_train + cqr_cal posts",
-            "cqr": "Adaptive Split CQR with spread-normalized nonconformity scores and two calibration regimes",
+        "model_params": model_params,
+        "tuning_set": {
+            "rule": "seen tuning posts with >= 10 allowed priors <= t - 7d",
+            "n": int(y_true.size),
+            "n_creators": len(set(creator_ids)),
+            "min_prior_posts": TARGET_MIN_PRIOR_POSTS,
+            "prior_same_set_for_all_models": True,
         },
-        "baseline": {
-            "description": "usual-result baseline: predict 0.0 with constant [q10, q90] from train seen targets",
-            "q10": q10,
-            "q90": q90,
-            **baseline_score,
-        },
+        "baseline": baseline_score,
         "models": {
             "post_full_history": post_score,
             "plan_full_history": plan_score,
-            "unseen_creator_5fold": {
-                "full_history": cold_results["full_history"],
-                "max_history_posts_3": cold_results["max_history_3"],
-            },
+            **cv_scores,
         },
-        "per_fold_post_full_history": full_results["full_history"],
-        "per_fold_max_history_3": full_results["max_history_3"],
+        "data_notes": {
+            "usual_result_rule": "median of latest 10 posts published >= 7 days before t; targets exist only with >= 10 allowed priors",
+            "text_representation": "TF-IDF (unigrams+bigrams, max_features=3000) + TruncatedSVD(n_components=16, random_state=42) fitted on fit_train + cqr_cal posts",
+            "cqr": "Adaptive Split CQR on direct residual quantiles with two regimes (high_history vs low_history_or_high_volatility)",
+        },
     }
 
     report_path = Path(report_path)
@@ -617,54 +486,59 @@ def run_benchmark(
     return report
 
 
+def _group_posts(posts):
+    grouped = {}
+    for post in posts:
+        grouped.setdefault(post["channel_id"], []).append(post)
+    return grouped
+
+
 def _markdown_table(report):
     lines = []
     add = lines.append
-    add("| Model | n | MAE | Coverage | In band | Mean width | Width reduction vs baseline | Bootstrap CI (MAE improvement) |")
+    add(
+        "| Model | n | MAE | Coverage | In band | Mean width | "
+        "Width reduction vs baseline | Bootstrap CI (MAE improvement) |"
+    )
     add("| --- | --- | --- | --- | --- | --- | --- | --- |")
 
     def row(name, score):
-        ci = score.get("bootstrap_vs_baseline") or {}
-        ci_text = f"[{ci.get('ci_low', float('nan')):.4f}, {ci.get('ci_high', float('nan')):.4f}]" if ci else "n/a"
-        width = score.get("width_reduction_pct_vs_baseline")
+        ci = score.get("creator_bootstrap_ci") or {}
+        if ci:
+            ci_text = (
+                f"[{ci['ci_low']:.4f}, {ci['ci_high']:.4f}] "
+                f"(clear_win={ci['clear_win']})"
+            )
+        else:
+            ci_text = "n/a"
+        width = score.get("width_reduction_pct")
         width_text = f"{width:.2f}%" if width is not None else "n/a"
         add(
-            f"| {name} | {score['n']} | {score['mae']:.4f} | {score['coverage']:.4f} | "
-            f"{'yes' if score['coverage_in_band'] else 'no'} | {score['mean_interval_width']:.4f} | "
-            f"{width_text} | {ci_text} |"
+            f"| {name} | {score['n']} | {score['mae']:.4f} | "
+            f"{score['coverage']:.4f} | {'yes' if score['coverage_in_band'] else 'no'} | "
+            f"{score['mean_width']:.4f} | {width_text} | {ci_text} |"
         )
 
     row("Usual-result baseline", report["baseline"])
     row("InfluencerIntelModel (post, full history)", report["models"]["post_full_history"])
     row("InfluencerIntelModel (plan, full history)", report["models"]["plan_full_history"])
-    cold = report["models"]["unseen_creator_5fold"]
-    add("")
-    add("### Simulated unseen-creator 5-fold GroupKFold CV (post mode)")
-    add("")
-    add("| History regime | Folds | n | MAE | Coverage | In band | Mean width | Width reduction vs baseline |")
-    add("| --- | --- | --- | --- | --- | --- | --- | --- |")
-    for key, label in (("full_history", "full allowed history"), ("max_history_posts_3", "max_history_posts=3")):
-        score = cold[key]
-        add(
-            f"| {label} | {score['n_folds']} | {score['n']} | {score['mae']:.4f} | "
-            f"{score['coverage']:.4f} | {'yes' if score['coverage_in_band'] else 'no'} | "
-            f"{score['mean_interval_width']:.4f} | {score['width_reduction_pct_vs_baseline']:.2f}% |"
-        )
+    row(
+        "Unseen-creator 5-fold GroupKFold (post, full history)",
+        report["models"]["unseen_creator_5fold_full_history"],
+    )
+    row(
+        "Unseen-creator 5-fold GroupKFold (post, max_history_posts=3)",
+        report["models"]["unseen_creator_5fold_max_history_posts_3"],
+    )
     return "\n".join(lines)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Tuning-only Influencer Intel benchmark")
+    parser = argparse.ArgumentParser(description="Tuning-only Influencer Intel benchmark v2")
     parser.add_argument("--data-dir", default="data")
-    parser.add_argument("--report", default="reports/tuning_influencer_v1.json")
-    parser.add_argument(
-        "--max-fit-posts",
-        type=int,
-        default=None,
-        help="Use only the most recent N train posts for model fitting (default: all)",
-    )
+    parser.add_argument("--report", default="reports/tuning_influencer_v2.json")
     args = parser.parse_args(argv)
-    report = run_benchmark(args.data_dir, args.report, max_fit_posts=args.max_fit_posts)
+    report = run_benchmark(args.data_dir, args.report)
     print(json.dumps(report, indent=2))
     print()
     print("Markdown summary:")

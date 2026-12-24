@@ -43,8 +43,8 @@ def run_campaign_auditor(all_posts, domains, train_end):
         tuning_by.setdefault(post["channel_id"], []).append(post)
         if post["published_at"] < train_end:
             train_by.setdefault(post["channel_id"], []).append(post)
-    train_draws = generate_auditor_draws(train_by, domains, N_TRAIN_DRAWS, 50, TRAIN_SEED)
-    tuning_draws = generate_auditor_draws(tuning_by, domains, N_TUNING_DRAWS, 50, TUNING_SEED)
+    train_draws = generate_auditor_draws(train_by, domains, N_TRAIN_DRAWS, SAMPLE_SIZE, TRAIN_SEED)
+    tuning_draws = generate_auditor_draws(tuning_by, domains, N_TUNING_DRAWS, SAMPLE_SIZE, TUNING_SEED)
     models = {"full": CampaignAuditorModel().fit(train_draws),
               "views_only": CampaignAuditorModel(views_only=True).fit(train_draws)}
     print(f"[auditor] train_draws={len(train_draws)} tuning_draws={len(tuning_draws)}", flush=True)

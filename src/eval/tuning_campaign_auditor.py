@@ -1,3 +1,10 @@
+#!/usr/bin/env python3
+"""Tuning-only Trend Scout + Campaign Auditor benchmark. final_test and
+unseen creators are never loaded; Trend Scout trains on train snapshots
+(t + 28d <= train_end) and scores tuning_start + 7*i (i=0..4); Campaign
+Auditor fits on train-only draws (seed=2025), scores 20 tuning draws (seed=1001).
+"""
+
 import argparse
 import json
 import math
@@ -95,3 +102,4 @@ def run_campaign_auditor(all_posts, domains, train_end):
         }
     return {"tuning_draws": N_TUNING_DRAWS, "sample_size": SAMPLE_SIZE, "tuning_draw_seed": TUNING_SEED,
             "train_draws": N_TRAIN_DRAWS, "train_draw_seed": TRAIN_SEED, "methods": methods}
+

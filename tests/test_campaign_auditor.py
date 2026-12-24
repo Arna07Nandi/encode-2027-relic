@@ -18,10 +18,8 @@ from src.models.campaign_auditor import (  # noqa: E402
     CampaignAuditorModel, deletion_score, spike_score, topic_swap_score,
 )
 
-
 def when(p):
     return datetime.fromisoformat(p["published_at"].replace("Z", "+00:00"))
-
 
 def test_auditor_signals():
     creators_posts, _ = make_auditor_fixture(n_creators=6)
@@ -45,7 +43,6 @@ def test_auditor_signals():
     assert full["window_min_vpl_excess"] > 0.0
     assert deletion_score(deletion_posts)["deletion_score"] > deletion_score(clean)["deletion_score"] * 1.5
     assert topic_swap_score(swap_posts)["topic_swap_score"] > topic_swap_score(clean)["topic_swap_score"] + 0.15
-
 
 def test_spike_sustained():
     creators_posts, _ = make_auditor_fixture(n_creators=2)
@@ -77,7 +74,6 @@ def test_spike_sustained():
     assert spike_score(bump,views_only=False)["local_step_boxcar"]>spike_score(grow,views_only=False)["local_step_boxcar"]
     assert spike_score(bump,views_only=False)["local_min_vpl_lift"]>spike_score(grow,views_only=False)["local_min_vpl_lift"]
 
-
 def test_deletion_local_missing_and_interior_gap_signals():
     creators_posts, _ = make_auditor_fixture(n_creators=2)
     clean = creators_posts["C000"]
@@ -95,7 +91,6 @@ def test_deletion_local_missing_and_interior_gap_signals():
     assert fg["interior_max_gap_fraction"] < 0.04
     assert fg["interior_max_gap_fraction"] < ddel["interior_max_gap_fraction"]
 
-
 def _sample_draws(n_train=2):
     creators_posts, creator_domains = make_auditor_fixture()
     train_draws = generate_auditor_draws(
@@ -105,7 +100,6 @@ def _sample_draws(n_train=2):
         creators_posts, creator_domains, n_draws=1, sample_size=50, seed=1001
     )[0]
     return train_draws, draw
-
 
 def test_campaign_auditor_model_scores_draws_no_mutation_and_views_only_ablation():
     train_draws, draw = _sample_draws()
@@ -134,7 +128,6 @@ def test_campaign_auditor_model_scores_draws_no_mutation_and_views_only_ablation
     assert full_model.score_draw(draw["posts_by_creator"]) == scored_full
     ranked = sorted(scored_full, key=lambda cid: (-scored_full[cid]["risk_score"], cid))
     assert set(flagged) == set(ranked[:10])
-
 
 def test_noisy_or_bounds():
     train_draws, draw = _sample_draws()

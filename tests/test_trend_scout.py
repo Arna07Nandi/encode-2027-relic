@@ -15,10 +15,8 @@ from src.models.trend_scout import (  # noqa: E402
     MIN_ELIGIBLE_TOPICS, TrendScoutModel, build_topic_vocab, panel_features_at,
 )
 
-
 def when(p):
     return datetime.fromisoformat(p["published_at"].replace("Z", "+00:00"))
-
 
 def test_vocab_deterministic():
     posts, _topics, _start = make_trend_fixture()
@@ -30,7 +28,6 @@ def test_vocab_deterministic():
     assert "uniquetag" not in build_topic_vocab(sparse + posts, top_k=40, min_creators=5)
     with pytest.raises(ValueError):
         build_topic_vocab(posts, top_k=10)
-
 
 def test_vocab_filter():
     start = datetime(2025, 1, 1, tzinfo=timezone.utc)
@@ -53,7 +50,6 @@ def test_vocab_filter():
     for token in ("mechanical", "keyboard", "mechanical keyboard", "pc", "abc",
                   "gaming", "laptop", "gaming laptop"):
         assert token in vocab
-
 
 def test_trend_leakage():
     posts, _topics, start = make_trend_fixture(n_creators=12, n_weeks=20, n_topics=40)
@@ -80,7 +76,6 @@ def test_trend_leakage():
                 baseline["features"][topic][name]
             )
         assert after_lag["features"][topic]["prev_4w"] == baseline["features"][topic]["prev_4w"]
-
 
 def test_trend_fit(tmp_path):
     posts, _topics, start = make_trend_fixture()

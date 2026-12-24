@@ -104,3 +104,5 @@ def _group_posts(posts):
     for post in posts:
         grouped.setdefault(post["channel_id"], []).append(post)
     return grouped
+
+

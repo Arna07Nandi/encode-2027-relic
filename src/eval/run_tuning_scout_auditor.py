@@ -34,7 +34,7 @@ from src.models.trend_scout import (  # noqa: E402
 
 TOP_K, MIN_CREATORS = 60, 5
 N_TUNING_DATES, N_TUNING_DRAWS, SAMPLE_SIZE = 5, 20, 50
-TUNING_SEED, TRAIN_SEED, N_TRAIN_DRAWS = 1001, 2025, 8
+TUNING_SEED, TRAIN_SEED, N_TRAIN_DRAWS = 1001, 2025, 15
 
 
 def spearman(xs, ys):
@@ -169,7 +169,7 @@ def run_campaign_auditor(all_posts, domains, train_end):
             "train_draws": N_TRAIN_DRAWS, "train_draw_seed": TRAIN_SEED, "methods": methods}
 
 
-def run_benchmark(data_dir="data", report_path="reports/tuning_scout_auditor_v1.json"):
+def run_benchmark(data_dir="data", report_path="reports/tuning_scout_auditor_v2.json"):
     with open(Path(data_dir) / "splits.json", "r", encoding="utf-8") as handle:
         stamps = json.load(handle)["split_timestamps"]
     train_end = parse_dt(stamps["train_end_utc"])
@@ -184,7 +184,7 @@ def run_benchmark(data_dir="data", report_path="reports/tuning_scout_auditor_v1.
     print(f"[scope] seen_creators={len(seen)} unseen_excluded={unseen_count} train_posts={len(train_posts)} "
           f"tuning_posts={len(tuning_posts)} max_post={iso(max_used)} tuning_end={iso(tuning_end)}", flush=True)
     report = {
-        "benchmark": "tuning_scout_auditor_v1",
+        "benchmark": "tuning_scout_auditor_v2",
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "scope": {"excludes": ["final_test", "unseen_creator_ids"], "seen_creators": len(seen),
                   "unseen_creators": unseen_count, "train_posts": len(train_posts),
@@ -203,9 +203,9 @@ def run_benchmark(data_dir="data", report_path="reports/tuning_scout_auditor_v1.
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Tuning-only Trend Scout + Campaign Auditor benchmark v1")
+    parser = argparse.ArgumentParser(description="Tuning-only Trend Scout + Campaign Auditor benchmark v2")
     parser.add_argument("--data-dir", default="data")
-    parser.add_argument("--report", "--output", dest="report", default="reports/tuning_scout_auditor_v1.json")
+    parser.add_argument("--report", "--output", dest="report", default="reports/tuning_scout_auditor_v2.json")
     args = parser.parse_args(argv)
     print(json.dumps(run_benchmark(args.data_dir, args.report), indent=2))
     return 0

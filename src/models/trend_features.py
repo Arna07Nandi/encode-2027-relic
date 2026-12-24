@@ -1,7 +1,8 @@
 """Leak-free Trend Scout topic vocabulary and weekly panel features.
 
-Vocabulary fits on seen-creator train posts only. Features at date t use only
-posts < t; view features use posts <= t - 7d. Smoothing is +5.0 (baselines.py).
+Vocabulary fits on seen-creator train posts only. Tags come first, title
+bigrams/unigrams are fallback only. Features at date t use only posts < t;
+view features use posts <= t - 7d. Smoothing is +5.0 (baselines.py).
 """
 
 import bisect
@@ -13,21 +14,15 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 
 from src.data.prepare_splits import DEFAULT_LAG_DAYS, DEFAULT_WINDOW, parse_dt
+from src.models.trend_stopwords import DOMAIN_ACRONYMS, STOPWORDS  # noqa: F401
 
 TOP_K_DEFAULT, TOP_K_MIN, TOP_K_MAX = 60, 40, 80
 MIN_TOPIC_CREATORS = 5
-MIN_ELIGIBLE_TOPICS = 25
+MIN_ELIGIBLE_TOPICS = 40
 WINDOW_DAYS = 28
 SMOOTHING = 5.0
 LAG_DAYS = DEFAULT_LAG_DAYS
 USUAL_WINDOW = DEFAULT_WINDOW
-STOPWORDS = frozenset(
-    "shorts short viral youtube video videos fyp trending subscribe likes shortsfeed "
-    "reels reel explorepage likecomment share follow a an the and or of to in on at "
-    "for with from by as is are was were be been being this that these those it its "
-    "you your my me we our they them he she his her how what why when where who which "
-    "vs ive im dont".split()
-)
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _HASHTAG_RE = re.compile(r"#(\w+)")
 PANEL_FEATURES = [
@@ -57,15 +52,18 @@ def iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _keep_word(word):
+    return (
+        (len(word) >= 3 or word in DOMAIN_ACRONYMS)
+        and not word.isdigit() and word not in STOPWORDS
+    )
+
+
 def _clean_words(text):
-    return [
-        w for w in _WORD_RE.findall(str(text).lower())
-        if len(w) >= 2 and not w.isdigit() and w not in STOPWORDS
-    ]
+    return [w for w in _WORD_RE.findall(str(text).lower()) if _keep_word(w)]
 
 
-def _tokens(post):
-    """Normalized topic tokens from tags, with title hashtag/keyword fallback."""
+def _tag_tokens(post):
     tags = post.get("tags")
     if isinstance(tags, str):
         parts = [p for p in re.split(r"[,;|]", tags) if p.strip()]
@@ -76,21 +74,24 @@ def _tokens(post):
     out = set()
     for part in parts:
         words = _clean_words(part)
-        for i, w in enumerate(words):
-            out.add(w)
+        for i, word in enumerate(words):
+            out.add(word)
             if i + 1 < len(words):
-                out.add(f"{w} {words[i + 1]}")
-    title = str(post.get("title") or "")
-    for tag in _HASHTAG_RE.findall(title.lower()):
-        if len(tag) >= 2 and tag not in STOPWORDS and not tag.isdigit():
-            out.add(tag)
-    if len(out) < 2:
-        words = [w for w in _clean_words(title) if len(w) >= 3]
-        for i, w in enumerate(words):
-            out.add(w)
-            if i + 1 < len(words):
-                out.add(f"{w} {words[i + 1]}")
+                out.add(f"{word} {words[i + 1]}")
     return out
+
+
+def _title_tokens(post):
+    words = _clean_words(post.get("title") or "")
+    out = set(words)
+    out.update(f"{a} {b}" for a, b in zip(words, words[1:]))
+    return out
+
+
+def _tokens(post):
+    """Normalized tags first; title bigrams/unigrams only as fallback."""
+    tagged = _tag_tokens(post)
+    return tagged if tagged else _title_tokens(post)
 
 
 def build_topic_vocab(posts, top_k=TOP_K_DEFAULT, min_creators=MIN_TOPIC_CREATORS):

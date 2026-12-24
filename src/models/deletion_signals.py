@@ -2,7 +2,6 @@
 
 from src.models.auditor_common import *
 
-
 def deletion_score(posts):
     chrono = _chrono(posts)
     n = len(chrono)

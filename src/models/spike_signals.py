@@ -1,1 +1,140 @@
-IiIiU3Bpa2UgYW5kIGVuZ2FnZW1lbnQtZGVjb3VwbGluZyBzaWduYWxzIGZvciBDYW1wYWlnbiBBdWRpdG9yLiIiIgoKZnJvbSBzcmMubW9kZWxzLmF1ZGl0b3JfY29tbW9uIGltcG9ydCAqCgoKZGVmIF9ncm91cF9zcGlrZShjaHJvbm8sIHZpZXdzX29ubHkpOgogICAgbiA9IGxlbihjaHJvbm8pCiAgICBkdHMgPSBbaXRlbVswXSBmb3IgaXRlbSBpbiBjaHJvbm9dCiAgICB2aWV3cyA9IFtfdmlld3MoaXRlbVsyXSkgZm9yIGl0ZW0gaW4gY2hyb25vXQogICAgbG9nX3ZpZXdzID0gW21hdGgubG9nMXAodikgZm9yIHYgaW4gdmlld3NdCiAgICByYW5nZXMgPSBfd2luZG93X3JhbmdlcyhkdHMpCiAgICB2YWxpZCA9IFtrIGZvciBrIGluIHJhbmdlKG4pIGlmIF9saWtlcyhjaHJvbm9ba11bMl0pID49IDUuMF0KICAgIHRvdGFsX3ZhbGlkID0gbGVuKHZhbGlkKQogICAgdnBsID0gW05vbmVdICogbgogICAgZm9yIGsgaW4gdmFsaWQ6CiAgICAgICAgdnBsW2tdID0gbWF0aC5sb2cxcCh2aWV3c1trXSkgLSBtYXRoLmxvZzFwKF9saWtlcyhjaHJvbm9ba11bMl0pKQoKICAgIGxvY2FsX21pbiA9IGxvY2FsX21lZCA9IGJveGNhciA9IDAuMAogICAgbG1pbl92cGwgPSBsbWVkX3ZwbCA9IGdtaW5fdnBsID0gMC4wCiAgICBmb3IgaSwgaiBpbiByYW5nZXM6CiAgICAgICAgYmVmb3JlID0gbGlzdChyYW5nZShtYXgoMCwgaSAtIENPTlRFWFRfUE9TVFMpLCBpKSkKICAgICAgICBhZnRlciA9IGxpc3QocmFuZ2UoaiwgbWluKG4sIGogKyBDT05URVhUX1BPU1RTKSkpCiAgICAgICAgY3R4ID0gYmVmb3JlICsgYWZ0ZXIKICAgICAgICBpZiBsZW4oY3R4KSA8IE1JTl9DT05URVhUX1BPU1RTOgogICAgICAgICAgICBjdHggPSBbayBmb3IgayBpbiByYW5nZShuKSBpZiBrIDwgaSBvciBrID49IGpdCgogICAgICAgIGN0eF9sb2dzID0gW2xvZ192aWV3c1trXSBmb3IgayBpbiBjdHhdCiAgICAgICAgY3R4X21lZCA9IF9tZWRpYW4oY3R4X2xvZ3MpCiAgICAgICAgZGlmZnMgPSBbbG9nX3ZpZXdzW2tdIC0gY3R4X21lZCBmb3IgayBpbiByYW5nZShpLCBqKV0KICAgICAgICB3bWluID0gbWluKGRpZmZzKQogICAgICAgIHdtZWQgPSBfbWVkaWFuKGRpZmZzKQogICAgICAgIGxvY2FsX21pbiA9IG1heChsb2NhbF9taW4sIHdtaW4pCiAgICAgICAgbG9jYWxfbWVkID0gbWF4KGxvY2FsX21lZCwgd21lZCkKCiAgICAgICAgbWVkX3cgPSBfbWVkaWFuKFtsb2dfdmlld3Nba10gZm9yIGsgaW4gcmFuZ2UoaSwgaildKQogICAgICAgIG1lZF9iZWZvcmUgPSBfbWVkaWFuKFtsb2dfdmlld3Nba10gZm9yIGsgaW4gYmVmb3JlXSkgifWxlbihYmVmb3JlKSA+PSAyIGVsc2UgTm9uZQogICAgICAgIG1lZF9hZnRlciA9IF9tZWRpYW4oW2xvZ192aWV3c1trXSBmb3IgayBpbiBhZnRlcl0pIGlmIGxlbihhZnRlcikgPj0gMiBlbHNlIE5vbmUKICAgICAgICBpZiBtZWRfYmVmb3JlIGlzIG5vdCBOb25lIGFuZCBtZWRfYWZ0ZXIgaXMgbm90IE5vbmU6CiAgICAgICAgICAgIGNhbmQgPSBtaW4obWVkX3cgLSBtZWRfYmVmb3JlLCBtZWRfdyAtIG1lZF9hZnRlcikKICAgICAgICBlbGlmIG1lZF9iZWZvcmUgaXMgbm90IE5vbmU6CiAgICAgICAgICAgIGNhbmQgPSBtZWRfdyAtIG1lZF9iZWZvcmUKICAgICAgICBlbGlmIG1lZF9hZnRlciBpcyBub3QgTm9uZToKICAgICAgICAgICAgY2FuZCA9IG1lZF93IC0gbWVkX2FmdGVyCiAgICAgICAgZWxzZToKICAgICAgICAgICAgY2FuZCA9IDAuMAogICAgICAgIGJveGNhciA9IG1heChib3hjYXIsIGNhbmQpCgogICAgICAgIGlmIG5vdCB2aWV3c19vbmx5IGFuZCB0b3RhbF92YWxpZCA+PSBNSU5fVkFMSURfTElLRVNfQ1JFQVRPUjoKICAgICAgICAgICAgaW5zaWRlX3ZhbGlkID0gW2sgZm9yIGsgaW4gcmFuZ2UoaSwgailpZiB2cGxba10gaXMgbm90IE5vbmVdCiAgICAgICAgICAgIGlmIGxlbihpbnNpZGVfdmFsaWQpID49IE1JTl9WQUxJRF9MSUtFU19XSU5ET1c6CiAgICAgICAgICAgICAgICBjdHhfdmFsaWQgPSBbayBmb3IgayBpbiBjdHggaWYgdnBsW2tdIGlzIG5vdCBOb25lXQogICAgICAgICAgICAgICAgaWYgbGVuKGN0eF92YWxpZCkgPj0gTUlOX1ZBTElEX0xJS0VTX0NPTlRFWFQ6CiAgICAgICAgICAgICAgICAgICAgY3R4X21lZF92cGwgPSBfbWVkaWFuKFt2cGxba10gZm9yIGsgaW4gY3R4X3ZhbGlkXSkKICAgICAgICAgICAgICAgICAgICB2ZCA9IFt2cGxba10gLSBjdHhfbWVkX3ZwbCBmb3IgayBpbiBpbnNpZGVfdmFsaWRdCiAgICAgICAgICAgICAgICAgICAgbG1pbl92cGwgPSBtYXgobG1pbl92cGwsIG1pbih2ZCkpCiAgICAgICAgICAgICAgICAgICAgbG1lZF92cGwgPSBtYXgobG1lZF92cGwsIF9tZWRpYW4odmQpKQogICAgICAgICAgICAgICAgbGVhdmVfdmFsaWQgPSBbayBmb3IgayBpbiByYW5nZShuKSBpZiAoayA8IGkgb3IgayA+PSBqKSBhbmQgdnBsW2tdIGlzIG5vdCBOb25lXQogICAgICAgICAgICAgICAgaWYgbGVuKGxlYXZlX3ZhbGlkKSA+PSAyOgogICAgICAgICAgICAgICAgICAgIGxlYXZlX21lZCA9IF9tZWRpYW4oW3ZwbFtrXSBmb3IgayBpbiBsZWF2ZV92YWxpZF0pCiAgICAgICAgICAgICAgICAgICAgbWFkID0gX21lZGlhbihbYWJzKHZwbFtrXSAtIGxlYXZlX21lZCkgZm9yIGsgaW4gbGVhdmVfdmFsaWRdKQogICAgICAgICAgICAgICAgICAgIHNjYWxlID0gbWF4KG1hZCwgVlBMX01BRF9GTE9PUikKICAgICAgICAgICAgICAgICAgICBnZCA9IFsocHZwbFtrXSAtIGxlYXZlX21lZCkgLyBzY2FsZSBmb3IgayBpbiBpbnNpZGVfdmFsaWRdCiAgICAgICAgICAgICAgICAgICAgZ21pbl92cGwgPSBtYXgobWluX3ZwbCwgbWluKGdkKSkKCiAgICB1c3VhbHMgPSBfdXN1YWxzKGR0cywgdmlld3MpCiAgICBiZXN0X2p1bXAgPSAwLjAKICAgIGZvciBpLCBqIGluIHJhbmdlczoKICAgICAgICBmb3IgayBpbiByYW5nZShpICsgMSwgailToCiAgICAgICAgICAgIGlmIHVzdWFsc1trIC0gMV0gaXMgTm9uZSBvciB1c3VhbHNba10gaXMgTm9uZToKICAgICAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgICAgIGJlc3RfanVtcCA9IG1heChiZXN0X2p1bXAsIG1pbigKICAgICAgICAgICAgICAgIHZpZXdzW2sgLSAxXSAvICh1c3VhbHNbayAtIDFdICsgMS4wKSwKICAgICAgICAgICAgICAgIHZpZXdzW2tdIC8gKHVzdWFsc1trXSAqIDEuMCksCiAgICAgICAgICAgICAgICkpCiAgICByZXR1cm4gewogICAgICAgICJsb2NhbF93aW5kb3dfbWluX3ZpZXdfbGlmdCI6IGZsb2F0KGxvY2FsX21pbiksCiAgICAgICAgImxvY2FsX3dpbmRvd19tZWRfdmlld19saWZ0IjogZmxvYXQobG9jYWxfbWVkKSwKICAgICAgICAibG9jYWxfc3RlcF9ib3hjYXIiOiBmbG9hdChib3hjYXIpLAogICAgICAgICJ3aW5kb3dfY29uc2VjX2p1bXAiOiBmbG9hdChtYXRoLmxvZzFwKGJlc3RfanVtcCkpLAogICAgICAgICJsb2NhbF9taW5fdnBsX2xpZnQiOiBmbG9hdChsbWluX3ZwbCksCiAgICAgICAgImxvY2FsX21lZF92cGxfbGlmdCI6IGZsb2F0KGxtZWRfdnBsKSwKICAgICAgICAiZ2xvYmFsX21pbl92cGxfbGlmdCI6IGZsb2F0KGdtaW5fdnBsKSwKICAgICAgICAibl93aW5kb3dzIjogbGVuKHJhbmdlcyksCiAgICB9CgpkZWYgc3Bpa2Vfc2NvcmUocG9zdHMsIHZpZXdzX29ubHk9RmFsc2UpOgoKICAgIGNocm9ubyA9IF9jaHJvbm8ocG9zdHMpCiAgICBvdXQgPSB7CiAgICAgICAgInNwaWtlX3Njb3JlIjogMC4wLAogICAgICAgICJsb2NhbF93aW5kb3dfbWluX3ZpZXdfbGlmdCI6IDAuMCwKICAgICAgICAibG9jYWxfd2luZG93X21lZF92aWV3X2xpZnQiOiAwLjAsCiAgICAgICAgImxvY2FsX3N0ZXBfYm94Y2FyIjogMC4wLAogICAgICAgICJ3aW5kb3dfY29uc2VjX2p1bXAiOiAwLjAsCiAgICAgICAgImxvY2FsX21pbl92cGxfbGlmdCI6IDAuMCwKICAgICAgICAibG9jYWxfbWVkX3ZwbF9saWZ0IjogMC4wLAogICAgICAgICJnbG9iYWxfbWluX3ZwbF9saWZ0IjogMC4wLAogICAgICAgICJ3aW5kb3dfbWluX3ZpZXdfbGlmdCI6IDAuMCwKICAgICAgICAid2luZG93X21lZGlhbl92aWV3X2xpZnQiOiAwLjAsCiAgICAgICAgIndpbmRvd19taW5fdnBsX2V4Y2VzcyI6IDAuMCwKICAgICAgICAid2luZG93X21lZGlhbl92cGxfZXhjZXNzIjogMC4wLAogICAgICAgICJlbmdhZ2VtZW50X21pc21hdGNoX3Njb3JlIjogMC4wLAogICAgICAgICJ2aWV3c19vbmx5IjogYm9vbCh2aWV3c19vbmx5KSwKICAgICAgICAibl9wb3N0cyI6IGxlbihjaHJvbm8pLAogICAgICAgICJuX3dpbmRvd3MiOiAwLAogICAgfQogICAgaWYgbGVuKGNocm9ubykgPCAyOgogICAgICAgIHJldHVybiBvdXQKICAgIGdyb3VwcyA9IF9mb3JtYXRfZ3JvdXBzKGNocm9ubykKICAgIGtleXMgPSBTUElLRV9GRUFUVVJFUwogICAgYmVzdCA9IHtrZXk6IDAuMCBmb3Iga2V5IGluIGtleXN9CiAgICBuX3dpbmRvd3MgPSAwCiAgICBmb3IgZ3JvdXAgaW4gZ3JvdXBzOgogICAgICAgIGlmIGxlbihncm91cCkgPCAyOgogICAgICAgICAgICBjb250aW51ZQogICAgICAgIHJlc3VsdCA9IF9ncm91cF9zcGlrZShncm91cCwgdmlld3Nfb25seSkKICAgICAgICBuX3dpbmRvd3MgKz0gcmVzdWx0WyJuX3dpbmRvd3MiXQogICAgICAgIGZvciBrZXkgaW4ga2V5czoKICAgICAgICAgICAgYmVzdFtrZXldID0gbWF4KGJlc3Rba2V5XSwgcmVzdWx0W2tleV0pCiAgICBvdXQudXBkYXRlKGJlc3QpCiAgICBvdXQudXBkYXRlKHsKICAgICAgICAid2luZG93X21pbl92aWV3X2xpZnQiOiBmbG9hdChiZXN0WyJsb2NhbF93aW5kb3dfbWluX3ZpZXdfbGlmdCJdKSwKICAgICAgICAid2luZG93X21lZGlhbl92aWV3X2xpZnQiOiBmbG9hdChiZXN0WyJsb2NhbF93aW5kb3dfbWVkX3ZpZXdfbGlmdCJdKSwKICAgICAgICAid2luZG93X21pbl92cGxfZXhjZXNzIjogZmxvYXQoYmVzdFsibG9jYWxfbWluX3ZwbF9saWZ0Il0pLAogICAgICAgICJ3aW5kb3dfbWVkaWFuX3ZwbF9leGNlc3MiOiBmbG9hdChiZXN0WyJsb2NhbF9tZWRfdnBsX2xpZnQiXSksCiAgICAgICAgInNwaWtlX3Njb3JlIjogZmxvYXQoCiAgICAgICAgICAgIGJlc3RbImxvY2FsX3dpbmRvd19taW5fdmlld19saWZ0Il0gKyBiZXN0WyJsb2NhbF93aW5kb3dfbWVkX3ZpZXdfbGlmdCJdCiAgICAgICAgICAgICsgMC41ICogYmVzdFsid2luZG93X2NvbnNlY19qdW1wIl0KICAgICAgICApLAogICAgICAgICJlbmdhZ2VtZW50X21pc21hdGNoX3Njb3JlIjogZmxvYXQoCiAgICAgICAgICAgIDAuMCBpZiB2aWV3c19vbmx5IGVsc2UgbWF4KAogICAgICAgICAgICAgICAgYmVzdFsibG9jYWxfbWluX3ZwbF9saWZ0Il0sIGJlc3RbImxvY2FsX21lZF92cGxfbGlmdCJdLAogICAgICAgICAgICAgICAgYmVzdFsiZ2xvYmFsX21pbl92cGxfbGlmdCJdLAogICAgICAgICAgICApCiAgICAgICAgKSwKICAgICAgICAibl93aW5kb3dzIjogbl93aW5kb3dzLAogICAgfSkKICAgIHJldHVybiBvdXQK
+"""Spike and engagement-decoupling signals for Campaign Auditor."""
+
+from src.models.auditor_common import *
+
+def _group_spike(chrono, views_only):
+    n = len(chrono)
+    dts = [item[0] for item in chrono]
+    views = [_views(item[2]) for item in chrono]
+    log_views = [math.log1p(v) for v in views]
+    ranges = _window_ranges(dts)
+    valid = [k for k in range(n) if _likes(chrono[k][2]) >= 5.0]
+    total_valid = len(valid)
+    vpl = [None] * n
+    for k in valid:
+        vpl[k] = math.log1p(views[k]) - math.log1p(_likes(chrono[k][2]))
+
+    local_min = local_med = boxcar = 0.0
+    lmin_vpl = lmed_vpl = gmin_vpl = 0.0
+    for i, j in ranges:
+        before = list(range(max(0, i - CONTEXT_POSTS), i))
+        after = list(range(j, min(n, j + CONTEXT_POSTS)))
+        ctx = before + after
+        if len(ctx) < MIN_CONTEXT_POSTS:
+            ctx = [k for k in range(n) if k < i or k >= j]
+
+        ctx_logs = [log_views[k] for k in ctx]
+        ctx_med = _median(ctx_logs)
+        diffs = [log_views[k] - ctx_med for k in range(i, j)]
+        wmin = min(diffs)
+        wmed = _median(diffs)
+        local_min = max(local_min, wmin)
+        local_med = max(local_med, wmed)
+
+        med_w = _median([log_views[k] for k in range(i, j)])
+        med_before = _median([log_views[k] for k in before]) if len(before) >= 2 else None
+        med_after = _median([log_views[k] for k in after]) if len(after) >= 2 else None
+        if med_before is not None and med_after is not None:
+            cand = min(med_w - med_before, med_w - med_after)
+        elif med_before is not None:
+            cand = med_w - med_before
+        elif med_after is not None:
+            cand = med_w - med_after
+        else:
+            cand = 0.0
+        boxcar = max(boxcar, cand)
+
+        if not views_only and total_valid >= MIN_VALID_LIKES_CREATOR:
+            inside_valid = [k for k in range(i, j) if vpl[k] is not None]
+            if len(inside_valid) >= MIN_VALID_LIKES_WINDOW:
+                ctx_valid = [k for k in ctx if vpl[k] is not None]
+                if len(ctx_valid) >= MIN_VALID_LIKES_CONTEXT:
+                    ctx_med_vpl = _median([vpl[k] for k in ctx_valid])
+                    vd = [vpl[k] - ctx_med_vpl for k in inside_valid]
+                    lmin_vpl = max(lmin_vpl, min(vd))
+                    lmed_vpl = max(lmed_vpl, _median(vd))
+                leave_valid = [k for k in range(n) if (k < i or k >= j) and vpl[k] is not None]
+                if len(leave_valid) >= 2:
+                    leave_med = _median([vpl[k] for k in leave_valid])
+                    mad = _median([abs(vpl[k] - leave_med) for k in leave_valid])
+                    scale = max(mad, VPL_MAD_FLOOR)
+                    gd = [(vpl[k] - leave_med) / scale for k in inside_valid]
+                    gmin_vpl = max(gmin_vpl, min(gd))
+
+    usuals = _usuals(dts, views)
+    best_jump = 0.0
+    for i, j in ranges:
+        for k in range(i + 1, j):
+            if usuals[k - 1] is None or usuals[k] is None:
+                continue
+            best_jump = max(best_jump, min(
+                views[k - 1] / (usuals[k - 1] + 1.0),
+                views[k] / (usuals[k] + 1.0),
+            ))
+    return {
+        "local_window_min_view_lift": float(local_min),
+        "local_window_med_view_lift": float(local_med),
+        "local_step_boxcar": float(boxcar),
+        "window_consec_jump": float(math.log1p(best_jump)),
+        "local_min_vpl_lift": float(lmin_vpl),
+        "local_med_vpl_lift": float(lmed_vpl),
+        "global_min_vpl_lift": float(gmin_vpl),
+        "n_windows": len(ranges),
+    }
+
+
+def spike_score(posts, views_only=False):
+
+    chrono = _chrono(posts)
+    out = {
+        "spike_score": 0.0,
+        "local_window_min_view_lift": 0.0,
+        "local_window_med_view_lift": 0.0,
+        "local_step_boxcar": 0.0,
+        "window_consec_jump": 0.0,
+        "local_min_vpl_lift": 0.0,
+        "local_med_vpl_lift": 0.0,
+        "global_min_vpl_lift": 0.0,
+        "window_min_view_lift": 0.0,
+        "window_median_view_lift": 0.0,
+        "window_min_vpl_excess": 0.0,
+        "window_median_vpl_excess": 0.0,
+        "engagement_mismatch_score": 0.0,
+        "views_only": bool(views_only),
+        "n_posts": len(chrono),
+        "n_windows": 0,
+    }
+    if len(chrono) < 2:
+        return out
+    groups = _format_groups(chrono)
+    keys = SPIKE_FEATURES
+    best = {key: 0.0 for key in keys}
+    n_windows = 0
+    for group in groups:
+        if len(group) < 2:
+            continue
+        result = _group_spike(group, views_only)
+        n_windows += result["n_windows"]
+        for key in keys:
+            best[key] = max(best[key], result[key])
+    out.update(best)
+    out.update({
+        "window_min_view_lift": float(best["local_window_min_view_lift"]),
+        "window_median_view_lift": float(best["local_window_med_view_lift"]),
+        "window_min_vpl_excess": float(best["local_min_vpl_lift"]),
+        "window_median_vpl_excess": float(best["local_med_vpl_lift"]),
+        "spike_score": float(
+            best["local_window_min_view_lift"] + best["local_window_med_view_lift"]
+            + 0.5 * best["window_consec_jump"]
+        ),
+        "engagement_mismatch_score": float(
+            0.0 if views_only else max(
+                best["local_min_vpl_lift"], best["local_med_vpl_lift"],
+                best["global_min_vpl_lift"],
+            )
+        ),
+        "n_windows": n_windows,
+    })
+    return out
+
+

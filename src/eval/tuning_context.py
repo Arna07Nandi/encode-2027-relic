@@ -42,6 +42,7 @@ def load_context(data_dir):
     all_posts, seen, domains, unseen_count = load_seen_posts_before(data_dir, tuning_end)
     train_posts = [p for p in all_posts if p["published_at"] < train_end]
 
+    # Fit train / cqr cal split.
     calib_start = train_end - timedelta(days=56)
     fit_train = [p for p in train_posts if p["published_at"] < calib_start]
     calib = [p for p in train_posts if p["published_at"] >= calib_start]
@@ -55,6 +56,7 @@ def load_context(data_dir):
             if cid in seen:
                 creator_rows[cid] = int(row["subscriber_count"])
 
+    # Train plan model.
     from src.features.influencer_features import build_history_index
 
     history_index = build_history_index(history_by_creator=_group_posts(train_posts))
@@ -75,6 +77,7 @@ def load_context(data_dir):
     model = InfluencerIntelModel(mode="plan", seed=42, n_jobs=1)
     model.fit(X_fit, y_fit, X_cal, y_cal, n_allowed=n_cal, volatility_ratio=v_cal)
 
+    # Auditor model.
     train_by_cid = _group_posts(train_posts)
     train_draws = generate_auditor_draws(train_by_cid, domains, n_draws=15, sample_size=50, seed=2025)
     auditor = CampaignAuditorModel(views_only=False).fit(train_draws)

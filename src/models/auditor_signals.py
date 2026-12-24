@@ -1,33 +1,44 @@
-"""Zero-PyTorch signal functions for Campaign Auditor (Agent 3).
+"""Signal functions for Campaign Auditor (Agent 3).
 
-Spike: 14d window view median vs leave-window-out median, leak-free
-usual-result jump, log-view excess; engagement mismatch is auxiliary and is
-zeroed with views_only=True. Deletion: inter-post gap geometry. Topic swap:
-last 5 posts vs earlier (word + char-wb TF-IDF cosine distance, category
-shift weighted by purity, token novelty). Inputs are never mutated.
+Spike: sustained 14-day block elevation inside each format group (Short vs
+non-Short), robust to single-post viral hits. Deletion: local cadence-break
+geometry. Topic swap: re-exported unchanged from topic_swap_signals.py. Inputs
+are never mutated. views_only zeroes all engagement-dependent features.
 """
 
 import bisect
 import math
 import re
-from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
 
 from src.data.prepare_splits import DEFAULT_LAG_DAYS, parse_dt
+from src.models.topic_swap_signals import (  # noqa: F401
+    TOPIC_SWAP_POST_COUNT,
+    doc_text,
+    fit_vectorizers,
+    topic_swap_score,
+)
 
 SPIKE_WINDOW_DAYS = 14
-TOPIC_SWAP_POST_COUNT = 5
 AUDITOR_FLAG_COUNT = 10
 DAY_SECONDS = 86400.0
 SIGNAL_KEYS = ("spike", "engagement", "deletion", "topic_swap")
 REASON_ORDER = ("spike", "deletion", "topic_swap")
-_WORD_RE = re.compile(r"[a-z0-9]+")
-_STOP = frozenset(
-    "the and for with from this that you your our they them are was were has have "
-    "not but all can just video videos shorts short youtube watch like".split()
+SPIKE_FEATURES = (
+    "window_min_view_lift", "window_median_view_lift", "window_consec_jump",
+    "window_min_vpl_excess", "window_median_vpl_excess",
+)
+DELETION_FEATURES = (
+    "max_gap_fraction", "top1_to_top2_gap_ratio", "local_missing_posts",
+    "gap_span_x_missing", "interior_max_gap_fraction",
+)
+TOPIC_SWAP_FEATURES = (
+    "topic_swap_score", "tfidf_cosine_distance", "category_shift", "vocab_novelty",
+)
+_ISO_DUR_RE = re.compile(
+    r"^PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$", re.I
 )
 
 
@@ -110,7 +121,7 @@ def _usuals(dts, views):
     return usuals
 
 
-def _window_ranges(dts):
+def _window_ranges(dts, min_outside=5):
     window = timedelta(days=SPIKE_WINDOW_DAYS)
     ranges, n = [], len(dts)
     for i in range(n):
@@ -119,180 +130,188 @@ def _window_ranges(dts):
         j = i
         while j < n and dts[j] < dts[i] + window:
             j += 1
-        if j - i >= 2:
+        if j - i >= 2 and n - (j - i) >= min_outside:
             ranges.append((i, j))
     return ranges
 
 
-def spike_score(posts, views_only=False):
-    """Spike signal from views only; engagement mismatch is auxiliary."""
-    chrono = _chrono(posts)
+def _duration_seconds(post):
+    raw = post.get("duration")
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        return value if math.isfinite(value) and value >= 0.0 else None
+    text = str(raw).strip()
+    match = _ISO_DUR_RE.match(text)
+    if match and any(match.groups()):
+        h, m, s = (float(x) if x else 0.0 for x in match.groups())
+        return h * 3600.0 + m * 60.0 + s
+    if ":" in text:
+        try:
+            parts = [float(p) for p in text.split(":")]
+        except ValueError:
+            return None
+        total = 0.0
+        for part in parts:
+            total = total * 60.0 + part
+        return total
+    try:
+        value = float(text)
+        return value if math.isfinite(value) and value >= 0.0 else None
+    except ValueError:
+        return None
+
+
+def _is_short(post):
+    seconds = _duration_seconds(post)
+    return seconds is not None and seconds <= 60.0
+
+
+def _format_groups(chrono):
+    """Short vs non-Short groups; fall back to all posts if either has < 5."""
+    short = [item for item in chrono if _is_short(item[2])]
+    long_form = [item for item in chrono if not _is_short(item[2])]
+    if len(short) >= 5 and len(long_form) >= 5:
+        return [short, long_form]
+    return [chrono]
+
+
+def _group_spike(chrono, views_only):
     n = len(chrono)
-    out = {
-        "spike_score": 0.0, "window_ratio": 0.0, "jump_score": 0.0,
-        "log_view_excess": 0.0, "engagement_mismatch_score": 0.0,
-        "views_only": bool(views_only), "n_posts": n, "n_windows": 0,
-    }
-    if n < 2:
-        return out
     dts = [item[0] for item in chrono]
     views = [_views(item[2]) for item in chrono]
-    sorted_views, view_pos = _sorted_positions(views)
     log_views = [math.log1p(v) for v in views]
     sorted_logs, log_pos = _sorted_positions(log_views)
     ranges = _window_ranges(dts)
-    max_ratio = max_excess = 0.0
+    min_lift = med_lift = 0.0
     for i, j in ranges:
         removed = range(i, j)
-        ratio = (_median(views[i:j]) + 1.0) / (
-            _leave_out_median(sorted_views, view_pos, removed) + 1.0
-        )
-        max_ratio = max(max_ratio, ratio)
-        excess = sum(log_views[i:j]) / (j - i) - _leave_out_median(
-            sorted_logs, log_pos, removed
-        )
-        max_excess = max(max_excess, excess)
+        out_med = _leave_out_median(sorted_logs, log_pos, removed)
+        lifts = [log_views[k] - out_med for k in range(i, j)]
+        min_lift = max(min_lift, min(lifts))
+        med_lift = max(med_lift, _median(lifts))
     usuals = _usuals(dts, views)
-    jump = 0.0
-    for i in range(1, n):
-        if usuals[i - 1] is None or usuals[i] is None:
-            continue
-        jump = max(jump, min(views[i - 1] / (usuals[i - 1] + 1.0),
-                             views[i] / (usuals[i] + 1.0)))
-    engagement = 0.0
-    if not views_only and any(_engagement_total(item[2]) > 0.0 for item in chrono):
-        ratios = [
-            math.log((_views(item[2]) + 1.0) / (_engagement_total(item[2]) + 1.0))
-            for item in chrono
-        ]
-        sorted_eng, eng_pos = _sorted_positions(ratios)
-        for i, j in ranges:
-            engagement = max(
-                engagement,
-                _median(ratios[i:j])
-                - _leave_out_median(sorted_eng, eng_pos, range(i, j)),
-            )
-    out.update({
-        "spike_score": float(max(max_ratio, jump) + max(0.0, max_excess)),
-        "window_ratio": float(max_ratio), "jump_score": float(jump),
-        "log_view_excess": float(max_excess),
-        "engagement_mismatch_score": float(max(0.0, engagement)),
+    best_jump = 0.0
+    for i, j in ranges:
+        for k in range(i + 1, j):
+            if usuals[k - 1] is None or usuals[k] is None:
+                continue
+            best_jump = max(best_jump, min(
+                views[k - 1] / (usuals[k - 1] + 1.0),
+                views[k] / (usuals[k] + 1.0),
+            ))
+    min_vpl = med_vpl = 0.0
+    if not views_only:
+        eng = [_engagement_total(item[2]) for item in chrono]
+        engaged = [k for k in range(n) if eng[k] > 0.0]
+        if len(engaged) >= 2:
+            vpl_vals = [math.log((views[k] + 1.0) / (eng[k] + 1.0)) for k in engaged]
+            sorted_vpl, vpl_pos = _sorted_positions(vpl_vals)
+            pos_of = {k: pos for pos, k in enumerate(engaged)}
+            for i, j in ranges:
+                inside = [k for k in range(i, j) if k in pos_of]
+                if len(inside) < 2:
+                    continue
+                out_med = _leave_out_median(
+                    sorted_vpl, vpl_pos, [pos_of[k] for k in inside]
+                )
+                diffs = [vpl_vals[pos_of[k]] - out_med for k in inside]
+                min_vpl = max(min_vpl, min(diffs))
+                med_vpl = max(med_vpl, _median(diffs))
+    return {
+        "window_min_view_lift": min_lift,
+        "window_median_view_lift": med_lift,
+        "window_consec_jump": math.log1p(best_jump),
+        "window_min_vpl_excess": float(min_vpl),
+        "window_median_vpl_excess": float(med_vpl),
         "n_windows": len(ranges),
+    }
+
+
+def spike_score(posts, views_only=False):
+    """Sustained 14-day block elevation within format groups; views-only safe."""
+    chrono = _chrono(posts)
+    out = {
+        "spike_score": 0.0, "window_ratio": 0.0, "jump_score": 0.0,
+        "log_view_excess": 0.0, "engagement_mismatch_score": 0.0,
+        "window_min_view_lift": 0.0, "window_median_view_lift": 0.0,
+        "window_consec_jump": 0.0, "window_min_vpl_excess": 0.0,
+        "window_median_vpl_excess": 0.0, "views_only": bool(views_only),
+        "n_posts": len(chrono), "n_windows": 0,
+    }
+    if len(chrono) < 2:
+        return out
+    groups = _format_groups(chrono)
+    keys = SPIKE_FEATURES
+    best = {key: 0.0 for key in keys}
+    n_windows = 0
+    for group in groups:
+        if len(group) < 2:
+            continue
+        result = _group_spike(group, views_only)
+        n_windows += result["n_windows"]
+        for key in keys:
+            best[key] = max(best[key], result[key])
+    out.update(best)
+    out.update({
+        "spike_score": float(
+            best["window_min_view_lift"] + best["window_median_view_lift"]
+            + 0.5 * best["window_consec_jump"]
+        ),
+        "window_ratio": float(math.expm1(best["window_median_view_lift"])),
+        "jump_score": float(best["window_consec_jump"]),
+        "log_view_excess": float(best["window_median_view_lift"]),
+        "engagement_mismatch_score": float(
+            0.0 if views_only else max(best["window_min_vpl_excess"],
+                                       best["window_median_vpl_excess"])
+        ),
+        "n_windows": n_windows,
     })
     return out
 
 
 def deletion_score(posts):
-    """Deletion signal from inter-post gap geometry (dates only)."""
+    """Deletion signal from local gap geometry (dates only)."""
     chrono = _chrono(posts)
     n = len(chrono)
     out = {
         "deletion_score": 0.0, "max_gap_fraction": 0.0, "max_gap_vs_p90": 0.0,
-        "max_gap_vs_median": 0.0, "top1_to_top2_gap_ratio": 0.0, "n_posts": n,
+        "max_gap_vs_median": 0.0, "top1_to_top2_gap_ratio": 0.0,
+        "local_missing_posts": 0.0, "gap_span_x_missing": 0.0,
+        "interior_max_gap_fraction": 0.0, "n_posts": n,
     }
     if n < 2:
         return out
     dts = [item[0] for item in chrono]
-    gaps = [(dts[i + 1] - dts[i]).total_seconds() for i in range(n - 1)]
+    gaps = [(dts[i + 1] - dts[i]).total_seconds() / DAY_SECONDS for i in range(n - 1)]
+    span = max((dts[-1] - dts[0]).total_seconds() / DAY_SECONDS, 1.0)
     max_gap = max(gaps)
-    span = max((dts[-1] - dts[0]).total_seconds(), DAY_SECONDS)
     p90 = float(np.percentile(np.asarray(gaps, dtype=float), 90))
-    vs_med = max_gap / max(_median(gaps), DAY_SECONDS)
-    vs_p90 = max_gap / max(p90, DAY_SECONDS)
+    vs_med = max_gap / max(_median(gaps), 1.0)
+    vs_p90 = max_gap / max(p90, 1.0)
     ordered = sorted(gaps)
-    top_ratio = ordered[-1] / max(ordered[-2] if len(ordered) >= 2 else 0.0, DAY_SECONDS)
+    top_ratio = ordered[-1] / max(ordered[-2] if len(ordered) >= 2 else 0.0, 1.0)
+    local_missing = gap_span = 0.0
+    for i, gap in enumerate(gaps):
+        neighbors = gaps[max(0, i - 5):i] + gaps[i + 1:min(len(gaps), i + 6)]
+        local_med = _median(neighbors) if neighbors else 0.0
+        missing = math.log1p(gap / max(local_med, 0.5))
+        local_missing = max(local_missing, missing)
+        gap_span = max(gap_span, (gap / span) * missing)
+    interior = gaps[2:-2]
+    interior_frac = max(interior) / span if interior else 0.0
     out.update({
         "deletion_score": float(
-            math.log1p(top_ratio) + 0.5 * math.log1p(vs_med) + 0.3 * math.log1p(vs_p90)
+            math.log1p(top_ratio) + 0.5 * math.log1p(vs_med)
+            + 0.3 * math.log1p(vs_p90) + local_missing + gap_span
+            + 2.0 * interior_frac
         ),
         "max_gap_fraction": float(max_gap / span),
         "max_gap_vs_p90": float(vs_p90), "max_gap_vs_median": float(vs_med),
         "top1_to_top2_gap_ratio": float(top_ratio),
-    })
-    return out
-
-
-def _tags_text(post):
-    tags = post.get("tags")
-    if isinstance(tags, (list, tuple, set)):
-        return " ".join(str(item) for item in tags)
-    return str(tags or "")
-
-
-def doc_text(post):
-    title = str(post.get("title") or "")
-    desc = str(post.get("description") or "")[:200]
-    return f"{title} {_tags_text(post)} {desc}".strip()
-
-
-def _informative_tokens(post):
-    text = f"{post.get('title') or ''} {_tags_text(post)}".lower()
-    return {
-        w for w in _WORD_RE.findall(text)
-        if len(w) >= 3 and not w.isdigit() and w not in _STOP
-    }
-
-
-def fit_vectorizers(docs):
-    word = TfidfVectorizer(ngram_range=(1, 2), max_features=1500, sublinear_tf=True)
-    char = TfidfVectorizer(
-        analyzer="char_wb", ngram_range=(3, 5), max_features=1500, sublinear_tf=True
-    )
-    word.fit(docs)
-    char.fit(docs)
-    return {"word": word, "char": char}
-
-
-def _cosine_distance(vectorizer, recent_docs, earlier_docs):
-    a = np.asarray(vectorizer.transform(recent_docs).mean(axis=0)).ravel()
-    b = np.asarray(vectorizer.transform(earlier_docs).mean(axis=0)).ravel()
-    na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
-    if na <= 0.0 or nb <= 0.0:
-        return 1.0
-    return float(1.0 - min(1.0, max(0.0, float(a @ b) / (na * nb))))
-
-
-def topic_swap_score(posts, vectorizer=None):
-    """Topic-swap signal: last 5 posts vs earlier posts, dates/text only."""
-    count = TOPIC_SWAP_POST_COUNT
-    chrono = _chrono(posts)
-    n = len(chrono)
-    out = {
-        "topic_swap_score": 0.0, "tfidf_cosine_distance": 0.0,
-        "category_shift": 0.0, "vocab_novelty": 0.0, "n_posts": n,
-    }
-    if n < count + 1:
-        return out
-    recent = [item[2] for item in chrono[-count:]]
-    earlier = [item[2] for item in chrono[:-count]]
-    recent_docs, earlier_docs = [doc_text(p) for p in recent], [doc_text(p) for p in earlier]
-    if vectorizer is None:
-        docs = [doc for doc in earlier_docs + recent_docs if doc.strip()]
-        if not docs:
-            return out
-        vectorizer = fit_vectorizers(docs)
-    elif isinstance(vectorizer, (list, tuple)):
-        vectorizer = {"word": vectorizer[0], "char": vectorizer[1]}
-    cos_dist = 0.5 * (
-        _cosine_distance(vectorizer["word"], recent_docs, earlier_docs)
-        + _cosine_distance(vectorizer["char"], recent_docs, earlier_docs)
-    )
-    earlier_cats = [str(p.get("category_id") or "") for p in earlier]
-    modal = Counter(earlier_cats).most_common(1)
-    cat_shift = 0.0
-    if modal and modal[0][0]:
-        modal_cat, modal_count = modal[0]
-        mismatches = sum(1 for p in recent if str(p.get("category_id") or "") != modal_cat)
-        cat_shift = (modal_count / len(earlier_cats)) * (mismatches / count)
-    earlier_tokens, recent_tokens = set(), set()
-    for p in earlier:
-        earlier_tokens |= _informative_tokens(p)
-    for p in recent:
-        recent_tokens |= _informative_tokens(p)
-    novelty = len(recent_tokens - earlier_tokens) / len(recent_tokens) if recent_tokens else 0.0
-    out.update({
-        "topic_swap_score": float(0.40 * cos_dist + 0.30 * cat_shift + 0.30 * novelty),
-        "tfidf_cosine_distance": float(cos_dist),
-        "category_shift": float(cat_shift), "vocab_novelty": float(novelty),
+        "local_missing_posts": float(local_missing),
+        "gap_span_x_missing": float(gap_span),
+        "interior_max_gap_fraction": float(interior_frac),
     })
     return out

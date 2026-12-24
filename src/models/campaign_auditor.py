@@ -1,9 +1,8 @@
-"""Campaign Auditor (Agent 3): per-draw calibrated 3-signal anomaly detector.
+"""Campaign Auditor (Agent 3): per-draw 3-head Noisy-OR anomaly detector.
 
-Re-exports spike_score, deletion_score, topic_swap_score from
-auditor_signals.py. Signals are robustly z-scored per draw (median + MAD) and
-combined with a lightweight LogisticRegression fitted on separate train-only
-draws (distinct seed); tuning draw labels are never touched by fit().
+Three separate LogisticRegression heads (spike, deletion, topic_swap) fit on
+train-only synthetic draws. Per-draw robust z-scores standardize every feature;
+Noisy-OR fuses the three head probabilities. Tuning labels never enter fit().
 """
 
 import math
@@ -13,14 +12,23 @@ from sklearn.linear_model import LogisticRegression
 
 from src.models.auditor_signals import (  # noqa: F401
     AUDITOR_FLAG_COUNT,
+    DELETION_FEATURES,
     REASON_ORDER,
     SIGNAL_KEYS,
+    SPIKE_FEATURES,
+    TOPIC_SWAP_FEATURES,
     deletion_score,
     doc_text,
     fit_vectorizers,
     spike_score,
     topic_swap_score,
 )
+
+HEAD_KEYS = {
+    "spike": SPIKE_FEATURES,
+    "deletion": DELETION_FEATURES,
+    "topic_swap": TOPIC_SWAP_FEATURES,
+}
 
 
 def _robust_z(values):
@@ -33,8 +41,13 @@ def _robust_z(values):
     return np.clip((arr - med) / scale, -8.0, 8.0)
 
 
+def _sigmoid(logit):
+    logit = max(-60.0, min(60.0, float(logit)))
+    return 1.0 / (1.0 + math.exp(-logit))
+
+
 class CampaignAuditorModel:
-    """Per-draw calibrated 3-signal anomaly detector (Logistic combiner)."""
+    """Per-draw 3-head anomaly detector with Noisy-OR risk fusion."""
 
     def __init__(self, views_only=False, flag_count=AUDITOR_FLAG_COUNT, random_state=42):
         if isinstance(flag_count, bool) or not isinstance(flag_count, int) or flag_count < 1:
@@ -43,6 +56,7 @@ class CampaignAuditorModel:
         self.flag_count = flag_count
         self.random_state = int(random_state)
         self.vectorizers_ = None
+        self.heads_ = None
         self.coef_ = None
         self.intercept_ = 0.0
 
@@ -51,27 +65,39 @@ class CampaignAuditorModel:
         for raw_cid in sorted(posts_by_creator, key=str):
             cid = str(raw_cid)
             posts = posts_by_creator[raw_cid]
-            spike = spike_score(posts, views_only=self.views_only)
-            deletion = deletion_score(posts)
-            swap = topic_swap_score(posts, vectorizer=self.vectorizers_)
             raw[cid] = {
-                "spike": spike["spike_score"],
-                "engagement": spike["engagement_mismatch_score"],
-                "deletion": deletion["deletion_score"],
-                "topic_swap": swap["topic_swap_score"],
+                "spike": spike_score(posts, views_only=self.views_only),
+                "deletion": deletion_score(posts),
+                "topic_swap": topic_swap_score(posts, vectorizer=self.vectorizers_),
             }
         return raw
 
     @staticmethod
-    def _standardize(raw):
-        creators = list(raw)
-        z_by_key = {
-            key: _robust_z([raw[cid][key] for cid in creators]) for key in SIGNAL_KEYS
-        }
-        return {
-            cid: [float(z_by_key[key][pos]) for key in SIGNAL_KEYS]
-            for pos, cid in enumerate(creators)
-        }
+    def _draw_matrices(raw):
+        creators = sorted(raw)
+        matrices = {}
+        for head, keys in HEAD_KEYS.items():
+            arr = np.asarray(
+                [[float(raw[cid][head][key]) for key in keys] for cid in creators],
+                dtype=float,
+            )
+            z = np.empty_like(arr)
+            for j in range(len(keys)):
+                z[:, j] = _robust_z(arr[:, j])
+            matrices[head] = {cid: z[pos] for pos, cid in enumerate(creators)}
+        return creators, matrices
+
+    def _fit_head(self, X, y, name):
+        if len(set(y)) < 2:
+            raise ValueError(f"train draws need both classes for the {name} head")
+        kwargs = {"max_iter": 500, "class_weight": "balanced",
+                  "random_state": self.random_state}
+        X_arr, y_arr = np.asarray(X, dtype=float), np.asarray(y, dtype=int)
+        try:
+            model = LogisticRegression(alpha=1.0, **kwargs).fit(X_arr, y_arr)
+        except TypeError:
+            model = LogisticRegression(C=1.0, **kwargs).fit(X_arr, y_arr)
+        return model.coef_[0].astype(float), float(model.intercept_[0])
 
     def fit(self, train_draws):
         if not train_draws:
@@ -85,54 +111,74 @@ class CampaignAuditorModel:
             raise ValueError("train_draws have no usable text documents")
         stride = max(1, len(docs) // 3000)
         self.vectorizers_ = fit_vectorizers(docs[::stride][:3000])
-        X, y = [], []
+        X = {name: [] for name in REASON_ORDER}
+        y = {name: [] for name in REASON_ORDER}
         for draw in train_draws:
             raw = self._raw_features(draw["posts_by_creator"])
-            z = self._standardize(raw)
-            altered = {str(cid) for cid in draw.get("altered_creator_ids", [])}
-            for cid in sorted(raw):
-                X.append(z[cid])
-                y.append(1 if cid in altered else 0)
-        if len(set(y)) < 2:
-            raise ValueError("train draws must contain both altered and clean creators")
-        kwargs = {"max_iter": 500, "class_weight": "balanced", "random_state": self.random_state}
-        X_arr, y_arr = np.asarray(X, dtype=float), np.asarray(y, dtype=int)
-        try:
-            model = LogisticRegression(alpha=1.0, **kwargs).fit(X_arr, y_arr)
-        except TypeError:
-            model = LogisticRegression(C=1.0, **kwargs).fit(X_arr, y_arr)
-        self.coef_ = model.coef_[0].astype(float)
-        self.intercept_ = float(model.intercept_[0])
+            if not raw:
+                continue
+            creators, matrices = self._draw_matrices(raw)
+            types = {
+                str(cid): (details or {}).get("type")
+                for cid, details in draw.get("alterations", {}).items()
+            }
+            for cid in creators:
+                label = types.get(cid)
+                for name in REASON_ORDER:
+                    X[name].append(matrices[name][cid])
+                    y[name].append(1 if label == name else 0)
+        self.heads_ = {}
+        for name in REASON_ORDER:
+            coef, intercept = self._fit_head(X[name], y[name], name)
+            self.heads_[name] = (coef, intercept)
+        self.coef_ = self.heads_["spike"][0]
+        self.intercept_ = self.heads_["spike"][1]
         return self
 
     def score_draw(self, draw_posts):
-        if self.vectorizers_ is None or self.coef_ is None:
+        if self.vectorizers_ is None or self.heads_ is None:
             raise RuntimeError("CampaignAuditorModel is not fitted")
         raw = self._raw_features(draw_posts)
         if not raw:
             return {}
-        creators = sorted(raw)
-        z = self._standardize(raw)
+        creators, matrices = self._draw_matrices(raw)
+        composite = {
+            "spike": _robust_z([raw[cid]["spike"]["spike_score"] for cid in creators]),
+            "deletion": _robust_z([raw[cid]["deletion"]["deletion_score"] for cid in creators]),
+            "topic_swap": _robust_z([raw[cid]["topic_swap"]["topic_swap_score"] for cid in creators]),
+        }
         out = {}
-        for cid in creators:
-            logit = max(-60.0, min(60.0, float(np.dot(z[cid], self.coef_) + self.intercept_)))
+        for pos, cid in enumerate(creators):
+            probs = {}
+            for name in REASON_ORDER:
+                coef, intercept = self.heads_[name]
+                probs[name] = _sigmoid(float(np.dot(matrices[name][cid], coef) + intercept))
+            risk = 1.0 - (1.0 - probs["spike"]) * (1.0 - probs["deletion"]) * (
+                1.0 - probs["topic_swap"]
+            )
             out[cid] = {
-                "risk_score": float(1.0 / (1.0 + math.exp(-logit))),
+                "risk_score": float(min(1.0, max(0.0, risk))),
                 "flagged": False,
                 "primary_reason": "clean",
-                "spike_score": float(raw[cid]["spike"]),
-                "deletion_score": float(raw[cid]["deletion"]),
-                "topic_swap_score": float(raw[cid]["topic_swap"]),
-                "engagement_mismatch_score": float(raw[cid]["engagement"]),
+                "spike_probability": float(probs["spike"]),
+                "deletion_probability": float(probs["deletion"]),
+                "topic_swap_probability": float(probs["topic_swap"]),
+                "head_probabilities": {name: float(probs[name]) for name in REASON_ORDER},
+                "spike_score": float(raw[cid]["spike"]["spike_score"]),
+                "deletion_score": float(raw[cid]["deletion"]["deletion_score"]),
+                "topic_swap_score": float(raw[cid]["topic_swap"]["topic_swap_score"]),
+                "engagement_mismatch_score": float(
+                    raw[cid]["spike"]["engagement_mismatch_score"]
+                ),
                 "signal_zscores": {
-                    key: float(z[cid][pos]) for pos, key in enumerate(SIGNAL_KEYS)
+                    name: float(composite[name][pos]) for name in REASON_ORDER
                 },
             }
         ranked = sorted(creators, key=lambda cid: (-out[cid]["risk_score"], cid))
         for cid in ranked[: self.flag_count]:
             out[cid]["flagged"] = True
-            zs = out[cid]["signal_zscores"]
+            probs = out[cid]["head_probabilities"]
             out[cid]["primary_reason"] = max(
-                ((zs[key], -pos, key) for pos, key in enumerate(REASON_ORDER))
+                ((probs[name], -pos, name) for pos, name in enumerate(REASON_ORDER))
             )[2]
         return out

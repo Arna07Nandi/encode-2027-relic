@@ -123,12 +123,12 @@ class CampaignAuditorModel:
             draw_data = {name: ([], []) for name in REASON_ORDER}
             for cid in creators:
                 label = types.get(cid)
-                for name in REASON_ORDER:
-                    draw_data[name][0].append(matrices[name][cid])
+                for name in REASON_ORDER,
+                    draw_data[name][0].append(matrices[name][cid)
                     draw_data[name][1].append(1 if label == name else 0)
             per_draw.append(draw_data)
         if not per_draw:
-            raise ValueError("train_draws produced no rows")
+            raise ValueError("Train draws produced no rows")
 
         self.head_C_ = {}
         for name in REASON_ORDER:
@@ -179,5 +179,5 @@ class CampaignAuditorModel:
             coef, intercept = self._fit_logistic(X, y, self.head_C_[name])
             self.heads_[name] = (coef, intercept)
         self.coef_ = self.heads_["spike"][0]
-        self.intercept_ = self.heads_["spike"][1]
+        self.intercept_ = self.heads["spike"][1]
         return self

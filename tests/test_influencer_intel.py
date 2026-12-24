@@ -1,5 +1,6 @@
 """Tests for the leak-free Influencer Intel feature extractor and CQR model."""
 
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,11 +17,18 @@ from src.features.influencer_features import (  # noqa: E402
     BASE_FEATURE_NAMES,
     FEATURE_NAMES,
     INFLUENCER_INTEL_FEATURE_COUNT,
+    POST_ONLY_BASE_FEATURES,
     POST_ONLY_FEATURES,
     SHARED_FEATURES,
     InfluencerTextVectorizer,
     extract_base_features,
     extract_features,
+)
+from src.models.cqr import (  # noqa: E402
+    AdaptiveSplitCQR,
+    enforce_non_crossing,
+    finite_sample_quantile,
+    regime_labels,
 )
 from src.models.influencer_intel import InfluencerIntelModel  # noqa: E402
 
@@ -66,9 +74,21 @@ def series(cid, start, count, step_days, base_views=1000.0, slope=1.0, duration=
 
 def test_feature_names_and_lengths():
     assert len(SHARED_FEATURES) == 36
-    assert len(BASE_FEATURE_NAMES) == 55
-    assert len(POST_ONLY_FEATURES) == 19 + 16
-    assert len(FEATURE_NAMES) == INFLUENCER_INTEL_FEATURE_COUNT == 71
+    assert len(POST_ONLY_BASE_FEATURES) == 23
+    assert len(BASE_FEATURE_NAMES) == 59
+    assert len(POST_ONLY_FEATURES) == 23 + 16
+    assert len(FEATURE_NAMES) == INFLUENCER_INTEL_FEATURE_COUNT == 75
+    expected_post_features = {
+        "duration_sec",
+        "log1p_duration_sec",
+        "is_short",
+        "is_mid_length",
+        "is_long",
+        "duration_ratio_to_creator_median",
+        "prior_same_format_count",
+        "format_specific_prior_lift",
+    }
+    assert expected_post_features.issubset(set(FEATURE_NAMES))
     assert "subscriber_count" not in FEATURE_NAMES
     assert "subscriber_band" not in FEATURE_NAMES
     assert "video_count" not in FEATURE_NAMES
@@ -164,11 +184,15 @@ def test_plan_mode_zeroes_post_specific_columns():
     target = make_post("c", 900, t, 1234.0, duration="PT90S", title="Any title", tags=["a"])
     post_bundle = extract_features([target], history_by_creator={"c": history}, mode="post")
     plan_bundle = extract_features([target], history_by_creator={"c": history}, mode="plan")
-    post_only_index = [BASE_FEATURE_NAMES.index(name) for name in POST_ONLY_FEATURES[:19]]
-    np.testing.assert_array_equal(plan_bundle["X"][:, post_only_index], np.zeros((1, 19)))
+    post_only_index = [BASE_FEATURE_NAMES.index(name) for name in POST_ONLY_BASE_FEATURES]
+    np.testing.assert_array_equal(
+        plan_bundle["X"][:, post_only_index], np.zeros((1, len(POST_ONLY_BASE_FEATURES)))
+    )
     shared_index = [BASE_FEATURE_NAMES.index(name) for name in SHARED_FEATURES]
     np.testing.assert_allclose(post_bundle["X"][:, shared_index], plan_bundle["X"][:, shared_index])
-    np.testing.assert_array_equal(plan_bundle["X"][:, 55:], np.zeros((1, 16)))
+    np.testing.assert_array_equal(
+        plan_bundle["X"][:, len(BASE_FEATURE_NAMES):], np.zeros((1, 16))
+    )
     # Changing the plan target caption/duration/tags must not change plan features.
     target2 = make_post("c", 900, t, 1234.0, duration="PT2S", title="Totally different", tags=["x", "y", "z"])
     plan_bundle2 = extract_features([target2], history_by_creator={"c": history}, mode="plan")
@@ -192,6 +216,75 @@ def test_max_history_posts_3_reads_at_most_three_priors():
             [target], history_by_creator={"c": history}, mode="post", max_history_posts=cap
         )
         assert bundle["meta"][0]["usual_result"] == pytest.approx(full["meta"][0]["usual_result"])
+
+
+def test_post_mode_format_features_and_plan_zeroing():
+    """Short/mid/long flags and format lift use only posts <= t - 7d."""
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    pattern = [
+        (1000.0, "PT30S"),
+        (400.0, "PT300S"),
+        (200.0, "PT900S"),
+    ]
+    history = []
+    for index in range(15):
+        views, duration = pattern[index % 3]
+        history.append(
+            make_post("c", index, start + timedelta(days=2 * index), views, duration=duration)
+        )
+    t = start + timedelta(days=40)
+    target = make_post("c", 900, t, 1500.0, duration="PT45S", title="Short one")
+    post_bundle = extract_features([target], history_by_creator={"c": history}, mode="post")
+    plan_bundle = extract_features([target], history_by_creator={"c": history}, mode="plan")
+    names = {name: i for i, name in enumerate(post_bundle["feature_names"])}
+    row = post_bundle["X"][0]
+    assert row[names["duration_sec"]] == pytest.approx(45.0)
+    assert row[names["log1p_duration_sec"]] == pytest.approx(np.log1p(45.0))
+    assert row[names["is_short"]] == 1.0
+    assert row[names["is_mid_length"]] == 0.0
+    assert row[names["is_long"]] == 0.0
+    assert row[names["prior_same_format_count"]] == pytest.approx(5.0)
+    # Five short (30s), five mid (300s), five long (900s) -> median 300s.
+    assert row[names["duration_ratio_to_creator_median"]] == pytest.approx(45.0 / 300.0)
+    usual = post_bundle["meta"][0]["usual_result"]
+    expected_lift = np.log((1000.0 + 1.0) / (usual + 1.0))
+    assert row[names["format_specific_prior_lift"]] == pytest.approx(expected_lift)
+    for name in POST_ONLY_BASE_FEATURES:
+        assert plan_bundle["X"][0, names[name]] == 0.0
+
+    # Mid and long flags follow the 60s / 600s boundaries.
+    for duration, expected in (("PT60S", 1.0), ("PT61S", 2.0), ("PT600S", 2.0), ("PT601S", 0.0)):
+        probe = make_post("c", 901, t, 1500.0, duration=duration)
+        bundle = extract_base_features([probe], history_by_creator={"c": history}, mode="post")
+        probe_names = {name: i for i, name in enumerate(bundle["feature_names"])}
+        probe_row = bundle["X"][0]
+        assert probe_row[probe_names["is_short"]] == (1.0 if expected == 1.0 else 0.0)
+        assert probe_row[probe_names["is_mid_length"]] == (1.0 if expected == 2.0 else 0.0)
+        assert probe_row[probe_names["is_long"]] == (1.0 if expected == 0.0 else 0.0)
+
+
+def test_format_lift_respects_seven_day_lag():
+    """Views inside the 7-day lag or after t must not change format features."""
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    history = [
+        make_post("c", index, start + timedelta(days=2 * index), 1000.0 + index, duration="PT30S")
+        for index in range(15)
+    ]
+    t = start + timedelta(days=40)
+    target = make_post("c", 900, t, 1500.0, duration="PT30S")
+    clean = extract_base_features([target], history_by_creator={"c": history}, mode="post")
+    poisoned_history = [dict(post) for post in history]
+    for post in poisoned_history:
+        dt = datetime.fromisoformat(post["published_at"].replace("Z", "+00:00"))
+        if dt > t - timedelta(days=7):
+            post["view_count"] = 9_999_999.0
+    poisoned_history.append(
+        make_post("c", 998, t + timedelta(days=1), 7_777_777.0, duration="PT30S")
+    )
+    poisoned = extract_base_features(
+        [target], history_by_creator={"c": poisoned_history}, mode="post"
+    )
+    np.testing.assert_allclose(clean["X"], poisoned["X"], rtol=0.0, atol=0.0)
 
 
 def test_unknown_creator_features_are_zeroed_cadence():
@@ -277,12 +370,51 @@ def _split_design(rows, cut_time, mode="post", max_history_posts=None, text_vect
     return design(train_rows), design(cal_rows), design(eval_rows)
 
 
+def test_cqr_calibrator_state_quantile_and_regimes():
+    scores = np.arange(1, 11, dtype=float)  # n_cal = 10
+    # level = 0.80 * (1 + 1/10) = 0.88 -> rank ceil(8.8) = 9 -> 9.0
+    assert finite_sample_quantile(scores, 0.80) == pytest.approx(9.0)
+    labels = regime_labels([60.0, 5.0, 80.0], [0.5, 0.5, 1.5])
+    assert list(labels) == [
+        "high_history",
+        "low_history_or_high_volatility",
+        "low_history_or_high_volatility",
+    ]
+    cqr = AdaptiveSplitCQR(target_coverage=0.80)
+    q_low = np.zeros(4, dtype=float)
+    q_high = np.ones(4, dtype=float)
+    y = np.array([2.0, -1.0, 2.5, 3.0])
+    n_allowed = np.array([60.0, 60.0, 5.0, 5.0])
+    vol = np.array([0.5, 0.5, 1.5, 1.5])
+    cqr.fit(q_low, q_high, y, n_allowed=n_allowed, volatility_ratio=vol)
+    state = cqr.to_state()
+    assert json.loads(json.dumps(state)) == state
+    assert state["target_coverage"] == 0.80
+    assert set(state["regimes"]) == {"high_history", "low_history_or_high_volatility"}
+    assert state["regimes"]["high_history"]["n_cal"] == 2
+    assert state["regimes"]["high_history"]["correction"] == pytest.approx(1.0)
+    assert state["regimes"]["low_history_or_high_volatility"]["correction"] == pytest.approx(2.0)
+    rebuilt = AdaptiveSplitCQR.from_state(json.loads(json.dumps(state)))
+    low, high = rebuilt.predict_interval(q_low, q_high, n_allowed=n_allowed, volatility_ratio=vol)
+    np.testing.assert_allclose(low, [-1.0, -1.0, -2.0, -2.0])
+    np.testing.assert_allclose(high, [2.0, 2.0, 3.0, 3.0])
+    assert np.all(low <= high)
+
+
+def test_cqr_non_crossing_guarantee():
+    low, mid, high = enforce_non_crossing(
+        np.array([2.0, 0.0]), np.array([1.0, 1.0]), np.array([0.5, 2.0])
+    )
+    assert np.all(low <= mid)
+    assert np.all(mid <= high)
+
+
 def test_non_crossing_intervals_and_coverage_on_synthetic_data():
     rows = _toy_dataset()
     cut_time = datetime(2024, 3, 15, tzinfo=timezone.utc)
     (X_fit, y_fit, _, _), (X_cal, y_cal, cal_n, cal_vol), (X_eval, y_eval, _, _) = _split_design(rows, cut_time)
     assert X_fit.shape[1] == INFLUENCER_INTEL_FEATURE_COUNT
-    model = InfluencerIntelModel(mode="post", seed=42, n_jobs=2)
+    model = InfluencerIntelModel(mode="post", seed=42, n_jobs=1)
     model.fit(X_fit, y_fit, X_cal, y_cal, n_allowed=cal_n, volatility_ratio=cal_vol)
     y_pred, y_low, y_high = model.predict(X_eval)
     assert np.all(y_low <= y_pred)
@@ -303,6 +435,18 @@ def test_cqr_regimes_and_metadata():
     model.fit(X_fit, y_fit, X_cal, y_cal, n_allowed=cal_n, volatility_ratio=cal_vol)
     assert set(model.metadata["regimes"]) == {"high_history", "low_history_or_high_volatility"}
     assert model.metadata["min_posts_for_usual_result"] == 10
+    assert model.metadata["target_coverage"] == 0.80
+    params = model.metadata["model_params"]
+    assert params["n_estimators"] == 250
+    assert params["learning_rate"] == 0.05
+    assert params["num_leaves"] == 31
+    assert params["min_child_samples"] == 40
+    assert params["subsample"] == 0.8
+    assert params["colsample_bytree"] == 0.8
+    assert params["n_jobs"] == 1
+    assert params["random_state"] == 42
+    assert params["alphas"] == [0.10, 0.50, 0.90]
+    assert model.n_jobs == 1 and model.n_estimators == 250
 
 
 def test_save_and_load_roundtrip():

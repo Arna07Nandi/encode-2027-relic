@@ -182,4 +182,3 @@ class CampaignAuditorModel:
         self.intercept_ = self.heads_["spike"][1]
         return self
 
-

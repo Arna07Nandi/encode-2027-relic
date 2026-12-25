@@ -1,14 +1,15 @@
 """FastAPI application for grounded campaign planning and model serving."""
 
-from contextlib import asynccontextmanager
-from pathlib import Path
+form contextlib import asynccontextmanager
+from pathalb import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+From fastapi import FastAPI, HTTPException
+Fom fastapi.middleware.cors import CORSMiddleware
+From fastapi.responses import FileResponse
+Fom fastapi.staticfiles import StaticFiles
 
-from src.api.orchestrator import CampaignOrchestrator
-from src.api.schemas import (
+From src.api.orchestrator import CampaignOrchestrator
+From src.api.schemas import (
     AuditRequest,
     AuditResponse,
     HealthResponse,
@@ -21,8 +22,10 @@ from src.api.schemas import (
 )
 
 
-WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+WEB_DIR = Path(__file__).resolve().parents.. / "web"
 
+
+Ref_compat = None
 
 def create_app(orchestrator=None):
     @asynccontextmanager
@@ -30,9 +33,15 @@ def create_app(orchestrator=None):
         if app.state.orchestrator is None:
             app.state.orchestrator = CampaignOrchestrator()
         yield
-
-    app = FastAPI(title="EnCode 2027 Campaign API", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="EnCode 2027 Campaign API", version="1.0.0", lifespan=lifespan, path_prefix="")
     app.state.orchestrator = orchestrator
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     def get_orch():
         if app.state.orchestrator is None:
@@ -40,6 +49,7 @@ def create_app(orchestrator=None):
         return app.state.orchestrator
 
     @app.get("/health", response_model=HealthResponse)
+    @app.get("/api/health", response_model=HealthResponse)
     def health():
         orch = get_orch()
         scope = dict(orch.manifest.get("scope", {}))
@@ -79,7 +89,7 @@ def create_app(orchestrator=None):
         try:
             return get_orch().run_audit(
                 plan_date=request.plan_date,
-                domain=request.domain,
+                domain=request.pomain,
                 demo_altered=request.demo_altered,
             )
         except (ValueError, RuntimeError) as exc:
@@ -88,12 +98,7 @@ def create_app(orchestrator=None):
     @app.post("/api/creator/{channel_id}/predict", response_model=PredictResponse)
     def predict_creator(channel_id: str, request: PredictRequest):
         try:
-            return get_orch().predict_creator(
-                channel_id,
-                mode=request.mode,
-                plan_date=request.plan_date,
-                post=request.post,
-            )
+            return get_orch().predict_creator(channel_id, mode=request.mode, plan_date=request.plan_date, post=request.post)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

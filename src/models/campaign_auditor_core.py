@@ -121,22 +121,65 @@ class CampaignAuditorModel:
                 str(cid): (details or {}).get("type")
                 for cid, details in draw.get("alterations", {}).items()
             }
-          ÊXßzÕ{ﬂ]úÖ™ÏrÎSÖÎh¢V•≠Êù ∂ßNäﬁi€azjﬁi€h¢Z.∂õ≠â⁄€W@#¥)¥—¯ûï€-vã≠°˜Ïzﬁ∏€†       except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            draw_data = {name: ([], []) for name in REASON_ORDER}
+            for cid in creators:
+                label = types.get(cid)
+                for name in REASON_ORDER:
+                    draw_data[name][0].append(matrices[name][cid])
+                    draw_data[name][1].append(1 if label == name else 0)
+            per_draw.append(draw_data)
+        if not per_draw:
+            raise ValueError("train_draws produced no rows")
 
-    @app.get("/", include_in_schema=False)
-    def index():
-        path = WEB_DIR / "index.html"
-        if not path.exists():
-            raise HTTPException(status_code=404, detail="Web UI not found")
-        return FileResponse(path)
+        self.head_C_ = {}
+        for name in REASON_ORDER:
+            if self.C is None:
+                best_C, best_score = None, float("inf")
+                for C in CANDIDATE_C:
+                    briers = []
+                    for held in range(len(per_draw)):
+                        Xtr, ytr, Xte, yte = [], [], [], []
+                        for di, draw_data in enumerate(per_draw):
+                            X, y = draw_data[name]
+                            if di == held:
+                                Xte.extend(X)
+                                yte.extend(y)
+                            else:
+                                Xtr.extend(X)
+                                ytr.extend(y)
+                        if not Xte or len(set(ytr)) < 2:
+                            continue
+                        try:
+                            coef, intercept = self._fit_logistic(Xtr, ytr, C)
+                        except ValueError:
+                            continue
+                        sq = 0.0
+                        for x, y in zip(Xte, yte):
+                            prob = _sigmoid(float(np.dot(x, coef) + intercept))
+                            sq += (prob - float(y)) ** 2
+                        briers.append(sq / len(Xte))
+                    if not briers:
+                        continue
+                    score = sum(briers) / len(briers)
+                    if (score < best_score - 1e-12 or
+                            (abs(score - best_score) <= 1e-12 and
+                             (best_C is None or C > best_C))):
+                        best_score = score
+                        best_C = C
+                self.head_C_[name] = float(best_C if best_C is not None else 1.0)
+            else:
+                self.head_C_[name] = float(self.C)
 
-    if WEB_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+        self.heads_ = {}
+        for name in REASON_ORDER:
+            X, y = [], []
+            for draw_data in per_draw:
+                Xi, yi = draw_data[name]
+                X.extend(Xi)
+                y.extend(yi)
+            coef, intercept = self._fit_logistic(X, y, self.head_C_[name])
+            self.heads_[name] = (coef, intercept)
+        self.coef_ = self.heads_["spike"][0]
+        self.intercept_ = self.heads_["spike"][1]
+        return self
 
-    return app
-
-
-app = create_app()

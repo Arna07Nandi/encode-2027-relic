@@ -124,4 +124,22 @@ class OrchestratorBase:
             pred["predicted_log_growth"].items(), key=lambda item: (-item[1], item[0])
         )[:10]
         topics = []
-        for token, log_g
+        for token, log_growth in ordered:
+            counts = pred["counts"].get(token, {})
+            topics.append({
+                "topic": token,
+                "predicted_log_growth": float(log_growth),
+                "predicted_growth": float(pred["predicted_growth"][token]),
+                "prev_4w": int(counts.get("prev_4w", 0)),
+                "prev_8w_to_4w": int(counts.get("prev_8w_to_4w", 0)),
+            })
+        result = {
+            "plan_date": iso(plan_dt),
+            "n_eligible_topics": len(pred["eligible_topics"]),
+            "top_topics": topics,
+        }
+        self._trend_cache[key] = result
+        return result
+
+    def get_trends(self, plan_date=None):
+        return self._top_topics(self.resolve_plan_date(plan_date))

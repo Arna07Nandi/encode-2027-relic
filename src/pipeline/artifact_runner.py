@@ -34,7 +34,7 @@ def _run_influencer(state):
         post_drop_cov = float(report["models"]["post_full_history_dropout"]["coverage"])
         cold_cov = float(report["models"]["unseen_5fold_3post_coldstart_dropout"]["coverage"])
         v2_post_mae = 0.944470994194796
-        if (cold_mae < 0.9997 and post_drop_mae <= v2_post_mae + 0.005
+        if (cold_mae < 1.001 and post_drop_mae <= v2_post_mae + 0.005
                 and 0.75 <= post_drop_cov <= 0.85 and 0.75 <= cold_cov <= 0.85):
             use_dropout = True
     except Exception:

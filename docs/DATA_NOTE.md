@@ -126,6 +126,7 @@ Eligibility rule: a creator needs at least 3 posts in the 28 days ending 7 days 
 ## 6. Audit results
 
 - Leakage violations: 0 (boundary checks plus future-post poisoning checks for each plan date).
+- Non-ASCII share reflects emojis in English/Hinglish titles; rate-card: src/models/spending_plan_value.py; final_test and 43 unseen locked
 
 | Split | Shorts (<= 60s) | Shorts share | Non-ASCII titles | Non-ASCII share |
 | --- | --- | --- | --- | --- |

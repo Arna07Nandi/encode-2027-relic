@@ -10,6 +10,22 @@ class AuditMixin:
         key = (iso(plan_dt) if plan_dt is not None else None, bool(demo_altered), tuple(eligible))
         if key in self._audit_cache:
             return self._audit_cache[key]
+        if not demo_altered and plan_dt is not None:
+            cached = self.date_cache.get(iso(plan_dt))
+            if cached and cached.get("auditor"):
+                entry = cached["auditor"]
+                allowed = set(eligible)
+                scored = {
+                    cid: entry["scored"][cid] for cid in eligible
+                    if cid in entry["scored"]
+                }
+                evidence = {
+                    cid: item for cid, item in entry["evidence"].items()
+                    if cid in allowed
+                }
+                result = (scored, evidence, {})
+                self._audit_cache[key] = result
+                return result
         if demo_altered:
             if len(eligible) < 10:
                 raise ValueError("demo_altered requires at least 10 eligible creators")
@@ -49,8 +65,11 @@ class AuditMixin:
         rows = []
         for cid in sorted(scored, key=lambda c: (-float(scored[c]["risk_score"]), c)):
             item = scored[cid]
+            info = self.creator_info.get(cid, {})
             rows.append({
                 "creator_id": cid,
+                "title": info.get("title") or cid,
+                "domain": info.get("domain") or "",
                 "risk_score": float(item["risk_score"]),
                 "flagged": bool(item["flagged"]),
                 "primary_reason": item["primary_reason"],

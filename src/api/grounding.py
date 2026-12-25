@@ -119,7 +119,14 @@ def _template(payload):
     add(
         f"Most-followed baseline: {base.get('backed_creators')} backed creators, "
         f"{base.get('mega_creators')} mega creators, total spend "
-        f"{_fmt(base.get('total_spend'))} INR, violations {base.get('n_violations')}."
+        f"{_fmt(base.get('total_spend'))} INR, expected views "
+        f"{_fmt(base.get('expected_views', 0.0))} and downside "
+        f"{_fmt(base.get('expected_downside_views', 0.0))}, "
+        f"violations {base.get('n_violations')}."
+    )
+    add(
+        "Expected lift vs Most-Followed baseline: "
+        f"{_fmt(p.get('expected_lift_pct', 0.0))}%."
     )
     auditor = p.get("auditor", {})
     add(

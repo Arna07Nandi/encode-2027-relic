@@ -9,6 +9,7 @@ from src.data.prepare_splits import parse_dt
 from src.eval.tuning_scope import load_seen_posts_before
 from src.pipeline.artifact_store import (
     CAMPAIGN_AUDITOR,
+    DATE_CACHE,
     INFLUENCER_PLAN,
     INFLUENCER_POST,
     TREND_SCOUT,
@@ -33,6 +34,8 @@ class OrchestratorBase:
         self.clean_risk_p90 = float(getattr(self.auditor, "clean_risk_p90", 0.55))
         self._trend_cache = {}
         self._audit_cache = {}
+        cache_path = self.artifacts_dir / DATE_CACHE
+        self.date_cache = load_joblib(cache_path) if cache_path.exists() else {}
 
         all_posts, seen, domains, unseen_count = load_seen_posts_before(
             self.data_dir, self.tuning_end
@@ -51,12 +54,17 @@ class OrchestratorBase:
             cid: [post["published_at"] for post in posts]
             for cid, posts in self.posts_by_cid.items()
         }
-        self.creator_subs = {}
+        self.creator_subs, self.creator_info = {}, {}
         with open(self.data_dir / "creators.csv", "r", newline="", encoding="utf-8-sig") as handle:
             for row in csv.DictReader(handle):
                 cid = str(row.get("channel_id") or "").strip()
                 if cid in seen:
                     self.creator_subs[cid] = int(row["subscriber_count"])
+                    self.creator_info[cid] = {
+                        "title": str(row.get("title") or "").strip(),
+                        "domain": self.domains.get(cid) or str(row.get("domain") or "").strip(),
+                        "subscriber_band": str(row.get("subscriber_band") or "").strip(),
+                    }
 
     def resolve_plan_date(self, plan_date):
         if plan_date is None or (isinstance(plan_date, str) and not plan_date.strip()):
@@ -104,6 +112,10 @@ class OrchestratorBase:
         key = iso(plan_dt)
         if key in self._trend_cache:
             return self._trend_cache[key]
+        cached = self.date_cache.get(key)
+        if cached and cached.get("trend"):
+            self._trend_cache[key] = cached["trend"]
+            return cached["trend"]
         before = []
         for cid in sorted(self.times_by_cid):
             before.extend(

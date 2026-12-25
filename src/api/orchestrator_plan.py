@@ -1,7 +1,9 @@
 """Grounded spending-plan mixin for the orchestrator."""
 
 from src.api import grounding
-from src.api.plan_builder import assemble_payload, build_creator_rows
+from src.api.plan_builder import (
+    assemble_payload, build_breakdown, build_creator_rows, score_baseline_views,
+)
 from src.api.serving_features import (
     compute_relevance,
     plan_predictions,
@@ -59,6 +61,15 @@ class PlanMixin:
         baseline = score_baseline(
             most_followed_baseline(eligible, subs, budget=budget_val), subs, budget_val
         )
+        base_expected, base_downside = score_baseline_views(
+            baseline["allocations"], plan["breakdown"], pred, relevance, risk_aversion
+        )
+        baseline["expected_views"] = base_expected
+        baseline["expected_downside_views"] = base_downside
+        expected_lift_pct = (
+            (float(plan["expected_views"]) - base_expected) / base_expected * 100.0
+            if base_expected > 0.0 else 0.0
+        )
         breakdown = {row["creator_id"]: row for row in plan["breakdown"]}
         creators = build_creator_rows(
             eligible, breakdown, pred, relevance, reasons, evidence, use_auditor
@@ -72,5 +83,7 @@ class PlanMixin:
             evidence=evidence, clean_risk_p90=self.clean_risk_p90,
             tuning_end=self.tuning_end,
         )
+        payload["expected_lift_pct"] = float(expected_lift_pct)
+        payload["breakdown"] = build_breakdown(creators, self.creator_info)
         payload["memo"] = grounding.generate_grounded_memo(payload)
         return payload

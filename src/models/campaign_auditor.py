@@ -2,7 +2,10 @@
 
 import numpy as np
 
-from src.models.auditor_clean_risk import compute_clean_risk_p90
+from src.models.auditor_clean_risk import (
+    compute_clean_risk_p90,
+    compute_clean_risk_p90_from_raw,
+)
 from src.models.campaign_auditor_core import (
     _robust_z,
     _sigmoid,
@@ -31,15 +34,36 @@ CANDIDATE_C = (0.25, 0.5, 1.0)
 
 
 class CampaignAuditorModel(_BaseCampaignAuditorModel):
+    def _raw_features(self, posts_by_creator):
+        raw = super()._raw_features(posts_by_creator)
+        cache = getattr(self, "_fit_raw_cache", None)
+        if cache is not None:
+            cache.append(raw)
+        return raw
+
     def fit(self, train_draws):
-        super().fit(train_draws)
-        self.clean_risk_p90 = compute_clean_risk_p90(self, train_draws)
+        self._fit_raw_cache = []
+        try:
+            super().fit(train_draws)
+            cache = self._fit_raw_cache
+        finally:
+            self._fit_raw_cache = None
+        if cache is not None and len(cache) == len(train_draws):
+            self.clean_risk_p90 = compute_clean_risk_p90_from_raw(
+                self, train_draws, cache
+            )
+        else:
+            self.clean_risk_p90 = compute_clean_risk_p90(self, train_draws)
         return self
 
     def score_draw(self, draw_posts):
         if self.vectorizers_ is None or self.heads_ is None:
             raise RuntimeError("CampaignAuditorModel is not fitted")
-        raw = self._raw_features(draw_posts)
+        return self.score_raw(self._raw_features(draw_posts))
+
+    def score_raw(self, raw):
+        if self.vectorizers_ is None or self.heads_ is None:
+            raise RuntimeError("CampaignAuditorModel is not fitted")
         if not raw:
             return {}
         creators, matrices = self._draw_matrices(raw)

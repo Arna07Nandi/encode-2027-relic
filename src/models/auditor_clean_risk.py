@@ -12,8 +12,7 @@ def _sigmoid(logit):
     return 1.0 / (1.0 + math.exp(-logit))
 
 
-def _draw_risks(model, posts_by_creator):
-    raw = model._raw_features(posts_by_creator)
+def _risks_from_raw(model, raw):
     if not raw:
         return {}
     creators, matrices = model._draw_matrices(raw)
@@ -28,15 +27,17 @@ def _draw_risks(model, posts_by_creator):
     return out
 
 
-def compute_clean_risk_p90(model, train_draws):
-    """Return clean-creator risk p90 from train draws, clamped [0.40, 0.70]."""
+def _draw_risks(model, posts_by_creator):
+    return _risks_from_raw(model, model._raw_features(posts_by_creator))
+
+
+def _p90_from_scored(scored_draws, train_draws):
     values = []
-    for draw in train_draws:
+    for draw, scored in zip(train_draws, scored_draws):
         altered = {
             str(cid)
             for cid in draw.get("altered_creator_ids", list(draw.get("alterations", {})))
         }
-        scored = _draw_risks(model, draw["posts_by_creator"])
         for cid, risk in scored.items():
             if cid not in altered:
                 values.append(float(risk))
@@ -44,3 +45,15 @@ def compute_clean_risk_p90(model, train_draws):
         return 0.55
     p90 = float(np.percentile(np.asarray(values, dtype=float), 90))
     return max(0.40, min(0.70, p90))
+
+
+def compute_clean_risk_p90(model, train_draws):
+    """Return clean-creator risk p90 from train draws, clamped [0.40, 0.70]."""
+    scored = [_draw_risks(model, draw["posts_by_creator"]) for draw in train_draws]
+    return _p90_from_scored(scored, train_draws)
+
+
+def compute_clean_risk_p90_from_raw(model, train_draws, raw_list):
+    """Same as compute_clean_risk_p90 using already computed fit raw features."""
+    scored = [_risks_from_raw(model, raw) for raw in raw_list]
+    return _p90_from_scored(scored, train_draws)

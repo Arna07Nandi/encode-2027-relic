@@ -35,6 +35,7 @@ from src.models.spending_plan_milp import solve_spending_plan
 def run_dynamic_budget(ctx, budget=600000):
     tuning_start = ctx["tuning_start"]
     all_posts = ctx["all_posts"]
+    auditor_p90 = float(getattr(ctx["auditor"], "clean_risk_p90", 0.55))
     per_date = []
     for t in range(5):
         d = tuning_start + timedelta(days=7 * t)
@@ -56,6 +57,8 @@ def run_dynamic_budget(ctx, budget=600000):
             budget=budget,
             risk_aversion=0.35,
             auditor_weight=1.0,
+            flagged=inputs["flagged"],
+            clean_risk_p90=auditor_p90,
         )
         score = evaluate_spending_plan_date(plan["allocations"], inputs["subs"], inputs["future_posts"], budget=budget)
         max_spend = 0
@@ -63,7 +66,7 @@ def run_dynamic_budget(ctx, budget=600000):
             max_spend = max(max_spend, alloc * price_per_post(inputs["subs"][cid]))
         per_date.append(
             {
-                "date": _iso(d),
+                "date": _iso(d)[:10],
                 "violations": int(len(score["violations"])),
                 "mega_creators": int(plan["mega_creators"]),
                 "max_creator_spend": int(max_spend),

@@ -51,6 +51,9 @@ def _median_or_zero(values):
 
 
 def prepare_inputs(ctx, d, posts_by_cid_before, brief_text=None, altered_map=None):
+    cache = ctx.get("_inputs_cache")
+    if cache is not None and brief_text is None and altered_map is None and d in cache:
+        return cache[d]
     eligible = eligible_ids(posts_by_cid_before, d)
     subs = ctx["creator_subs"]
     model = ctx["model"]
@@ -109,6 +112,7 @@ def prepare_inputs(ctx, d, posts_by_cid_before, brief_text=None, altered_map=Non
     y_pred_map = {}
     y_low_map = {}
     risk_map = {}
+    flags_map = {}
     delivery_map = {}
     for i, cid in enumerate(eligible):
         meta = meta_list[i]
@@ -130,6 +134,7 @@ def prepare_inputs(ctx, d, posts_by_cid_before, brief_text=None, altered_map=Non
         y_pred_map[cid] = yp
         y_low_map[cid] = yl
         risk_map[cid] = float(scored[cid]["risk_score"])
+        flags_map[cid] = bool(scored[cid].get("flagged", False))
         delivery_map[cid] = estimate_delivery_probs(
             [p["published_at"] for p in history_for_model[cid]], d
         )
@@ -140,17 +145,21 @@ def prepare_inputs(ctx, d, posts_by_cid_before, brief_text=None, altered_map=Non
             p for p in ctx["all_posts"] if p["channel_id"] == cid and d <= p["published_at"] < d + timedelta(days=28)
         ]
 
-    return {
+    result = {
         "eligible": eligible,
         "subs": {cid: int(subs.get(cid, 0)) for cid in eligible},
         "usual": usual_map,
         "y_pred": y_pred_map,
         "y_low": y_low_map,
         "risk": risk_map,
+        "flagged": flags_map,
         "delivery": delivery_map,
         "relevance": relevance_map,
         "future_posts": future_posts,
     }
+    if cache is not None and brief_text is None and altered_map is None:
+        cache[d] = result
+    return result
 
 
 
@@ -159,6 +168,7 @@ def _iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def _filter_inputs(inputs, keep, ctx):
+    inputs = dict(inputs)
     keep_set = set(keep)
     new_eligible = [cid for cid in inputs["eligible"] if cid in keep_set]
     inputs["eligible"] = new_eligible
@@ -167,6 +177,7 @@ def _filter_inputs(inputs, keep, ctx):
     inputs["y_pred"] = {cid: inputs["y_pred"][cid] for cid in new_eligible}
     inputs["y_low"] = {cid: inputs["y_low"][cid] for cid in new_eligible}
     inputs["risk"] = {cid: inputs["risk"][cid] for cid in new_eligible}
+    inputs["flagged"] = {cid: inputs["flagged"][cid] for cid in new_eligible}
     inputs["delivery"] = {cid: inputs["delivery"][cid] for cid in new_eligible}
     inputs["relevance"] = {cid: inputs["relevance"][cid] for cid in new_eligible}
     inputs["future_posts"] = {cid: inputs["future_posts"][cid] for cid in new_eligible}

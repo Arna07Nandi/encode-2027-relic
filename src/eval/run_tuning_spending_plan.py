@@ -40,28 +40,13 @@ def run_benchmark(data_dir="data", output_path="reports/tuning_spending_plan_v1.
     dynamic = run_dynamic_budget(ctx, budget=600_000)
 
     def summarize_clean(result):
-        # Add views_per_lakh using per-date total_spend from compact results.
-        out = {}
-        for method, views in result["per_method_views"].items():
-            total_views = int(sum(views))
-            # spend not in per_method_views; approximate from per_date compact scores
-            total_spend = 0
-            for day in result["per_date"]:
-                if method in day["results"]:
-                    total_spend += int(day["results"][method]["total_spend"])
-            vpl = total_views / (total_spend / 100000.0) if total_spend > 0 else 0.0
-            base = result["summary"][method]
-            base["mean_views"] = int(round(base["mean_views"]))
-            base["lift_pct"] = round(float(base["lift_pct"]), 2)
-            base["views_per_lakh"] = round(float(vpl), 2)
-            out[method] = base
-        return out
+        return {method: dict(vals) for method, vals in result["summary"].items()}
 
     clean_all_summary = summarize_clean(clean_all)
     clean_gaming_summary = summarize_clean(clean_gaming)
 
     report = {
-        "benchmark": "tuning_spending_plan_v1",
+        "benchmark": Path(output_path).stem,
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "scope": {
             "excludes": ["final_test", "unseen_creator_ids"],

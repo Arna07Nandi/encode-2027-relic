@@ -95,6 +95,7 @@ def load_context(data_dir):
         "creator_subs": creator_rows,
         "model": model,
         "auditor": auditor,
+        "_inputs_cache": {},
     }
 
 

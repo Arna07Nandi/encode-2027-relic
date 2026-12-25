@@ -112,8 +112,6 @@ def compute_slice_metrics(
     result = {
         "domain": domain_result,
         "subscriber_band": band_result,
-        "by_domain": domain_result,
-        "by_subscriber_band": band_result,
     }
     return result
 

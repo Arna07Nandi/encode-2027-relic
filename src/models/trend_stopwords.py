@@ -61,5 +61,28 @@ STOPWORDS = frozenset(
     youtubers reels reel tiktok instagram facebook twitter twitch podcast trailer
     teaser promo giveaway merch sponsor sponsored patreon discord trend trends
     trendingvideo
+    black white red blue green air gen mode light core smart power body card news indian india amazon money hacks office design life style world super mega hyper extra next open close start stop play watch check look see need want know think feel right left hard easy simple quick daily weekly monthly
     """.split()
 )
+
+_SHORT_PLURAL_MAP = {
+    "pcs": "pc",
+    "gpus": "gpu",
+    "builds": "build",
+}
+
+
+def canonicalize_topic_token(token: str) -> str:
+    """Fold simple regular plurals while preserving protected endings."""
+    value = str(token or "").strip().lower()
+    if not value:
+        return value
+    if value in _SHORT_PLURAL_MAP:
+        return _SHORT_PLURAL_MAP[value]
+    if len(value) <= 3:
+        return value
+    if value.endswith(("ss", "us", "is")):
+        return value
+    if value.endswith("s") and not value.endswith("ss"):
+        return value[:-1]
+    return value

@@ -48,7 +48,8 @@ def _run_influencer(state):
         state["artifacts_dir"] / INFLUENCER_POST,
         wrap_influencer(post, state["text_vectorizer"]),
     )
-    save_joblib(state["artifacts_dir"] / INFLUENCER_PLAN,
+    save_joblib(
+        state["artifacts_dir"] / INFLUENCER_PLAN,
         wrap_influencer(plan, state["text_vectorizer"]),
     )
     return {"post_meta": post_meta, "plan_meta": plan_meta}

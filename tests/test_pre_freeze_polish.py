@@ -22,6 +22,10 @@ def test_canonicalize_topic_token():
     assert canonicalize_topic_token("deals") == "deal"
     assert canonicalize_topic_token("fitness") == "fitness"
     assert canonicalize_topic_token("wireless") == "wireless"
+    assert canonicalize_topic_token("series") == "series"
+    assert canonicalize_topic_token("windows") == "windows"
+    for word in ("tips", "tricks", "hacks"):
+        assert canonicalize_topic_token(word) in STOPWORDS
 
 
 def test_residual_generic_words_excluded():
@@ -71,8 +75,8 @@ def test_influencer_slice_metrics_counts():
     y_low = np.asarray([0.5, 1.5, 2.5])
     y_high = np.asarray([1.5, 2.5, 3.5])
     result = compute_slice_metrics(rows, y_true, y_pred, y_low, y_high)
-    domain_counts = [v["n"] for v in result["by_domain"].values()]
-    band_counts = [v["n"] for v in result["by_subscriber_band"].values()]
+    domain_counts = [v["n"] for v in result["domain"].values()]
+    band_counts = [v["n"] for v in result["subscriber_band"].values()]
     assert sum(domain_counts) == 3
     assert sum(band_counts) == 3
-    assert len(result["by_subscriber_band"]) >= 1
+    assert len(result["subscriber_band"]) >= 1

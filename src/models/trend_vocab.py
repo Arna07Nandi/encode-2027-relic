@@ -26,19 +26,25 @@ _MIN_ELIGIBLE_TOPICS = 40
 
 def _keep_word(word):
     canonical = canonicalize_topic_token(word)
+    if word in STOPWORDS or canonical in STOPWORDS:
+        return False
     return (
         (len(canonical) >= 3 or canonical in DOMAIN_ACRONYMS)
         and not canonical.isdigit()
-        and canonical not in STOPWORDS
     )
 
 
 def _clean_words(text):
     out = []
     for word in _WORD_RE.findall(str(text).lower()):
+        if word in STOPWORDS:
+            continue
         canonical = canonicalize_topic_token(word)
-        if _keep_word(canonical):
-            out.append(canonical)
+        if canonical in STOPWORDS:
+            continue
+        if not ((len(canonical) >= 3 or canonical in DOMAIN_ACRONYMS) and not canonical.isdigit()):
+            continue
+        out.append(canonical)
     return out
 
 

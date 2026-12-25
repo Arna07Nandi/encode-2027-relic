@@ -7,14 +7,14 @@ view features use posts <= t - 7d. Smoothing is +5.0 (baselines.py).
 
 import bisect
 import math
-import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
 from src.data.prepare_splits import DEFAULT_LAG_DAYS, DEFAULT_WINDOW, parse_dt
 from src.models.trend_stopwords import DOMAIN_ACRONYMS, STOPWORDS  # noqa: F401
+from src.models.trend_vocab import _panel_and_counts, _tokens, build_topic_vocab  # noqa: F401
 
 TOP_K_DEFAULT, TOP_K_MIN, TOP_K_MAX = 60, 40, 80
 MIN_TOPIC_CREATORS = 5
@@ -23,8 +23,6 @@ WINDOW_DAYS = 28
 SMOOTHING = 5.0
 LAG_DAYS = DEFAULT_LAG_DAYS
 USUAL_WINDOW = DEFAULT_WINDOW
-_WORD_RE = re.compile(r"[a-z0-9]+")
-_HASHTAG_RE = re.compile(r"#(\w+)")
 PANEL_FEATURES = [
     "prev_4w", "prev_8w_to_4w", "prev_12w_to_8w", "last_month_growth",
     "log_last_month_growth", "week1_posts", "week2_posts", "week3_posts",
@@ -51,67 +49,6 @@ def to_dt(value):
 def iso(dt):
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-
-def _keep_word(word):
-    return (
-        (len(word) >= 3 or word in DOMAIN_ACRONYMS)
-        and not word.isdigit() and word not in STOPWORDS
-    )
-
-
-def _clean_words(text):
-    return [w for w in _WORD_RE.findall(str(text).lower()) if _keep_word(w)]
-
-
-def _tag_tokens(post):
-    tags = post.get("tags")
-    if isinstance(tags, str):
-        parts = [p for p in re.split(r"[,;|]", tags) if p.strip()]
-    elif isinstance(tags, (list, tuple, set)):
-        parts = [str(p) for p in tags if str(p).strip()]
-    else:
-        parts = []
-    out = set()
-    for part in parts:
-        words = _clean_words(part)
-        for i, word in enumerate(words):
-            out.add(word)
-            if i + 1 < len(words):
-                out.add(f"{word} {words[i + 1]}")
-    return out
-
-
-def _title_tokens(post):
-    words = _clean_words(post.get("title") or "")
-    out = set(words)
-    out.update(f"{a} {b}" for a, b in zip(words, words[1:]))
-    return out
-
-
-def _tokens(post):
-    """Normalized tags first; title bigrams/unigrams only as fallback."""
-    tagged = _tag_tokens(post)
-    return tagged if tagged else _title_tokens(post)
-
-
-def build_topic_vocab(posts, top_k=TOP_K_DEFAULT, min_creators=MIN_TOPIC_CREATORS):
-    """Deterministic top-K tokens seen in >= min_creators distinct creators."""
-    if isinstance(top_k, bool) or not isinstance(top_k, int) or not (TOP_K_MIN <= top_k <= TOP_K_MAX):
-        raise ValueError(f"top_k must be an integer in {TOP_K_MIN}..{TOP_K_MAX}")
-    if isinstance(min_creators, bool) or not isinstance(min_creators, int) or min_creators < 1:
-        raise ValueError("min_creators must be an integer >= 1")
-    creators, counts = defaultdict(set), Counter()
-    for post in posts:
-        cid = str(post.get("channel_id") or "")
-        for token in _tokens(post):
-            creators[token].add(cid)
-            counts[token] += 1
-    eligible = [
-        (len(cids), counts[token], token)
-        for token, cids in creators.items() if len(cids) >= min_creators
-    ]
-    eligible.sort(key=lambda item: (-item[0], -item[1], item[2]))
-    return [token for _, _, token in eligible[:top_k]]
 
 
 def _post_views(post):
@@ -167,75 +104,6 @@ def count_topic_posts(index, topic, start, end):
     times = rec["times"]
     return bisect.bisect_left(times, end) - bisect.bisect_left(times, start)
 
-
-def _panel_and_counts(index, t, topics, min_eligible=MIN_ELIGIBLE_TOPICS, need_next=False):
-    day = timedelta(days=1)
-    empty = {"times": [], "cids": [], "views": [], "lifts": []}
-
-    def bounds(rec, start, end):
-        if end <= start:
-            return 0, 0
-        times = rec["times"]
-        return bisect.bisect_left(times, start), bisect.bisect_left(times, end)
-
-    def count(rec, start, end):
-        b0, b1 = bounds(rec, start, end)
-        return b1 - b0
-
-    ma = 2.0 * math.pi * (t.month - 1) / 12.0
-    wa = 2.0 * math.pi * (t.isocalendar()[1] - 1) / 52.0
-    base, rows = [], {}
-    for token in topics:
-        rec = index.get(token) or empty
-        p4, p8 = count(rec, t - 28 * day, t), count(rec, t - 56 * day, t - 28 * day)
-        base.append((token, p4, p8))
-        p12 = count(rec, t - 84 * day, t - 56 * day)
-        w = [count(rec, t - 7 * k * day, t - 7 * (k - 1) * day) for k in (1, 2, 3, 4)]
-        mean16 = count(rec, t - 112 * day, t) / 4.0
-        s4, e4 = bounds(rec, t - 28 * day, t)
-        s8, e8 = bounds(rec, t - 56 * day, t - 28 * day)
-        c4, c8 = set(rec["cids"][s4:e4]), set(rec["cids"][s8:e8])
-        u4, u8 = len(c4), len(c8)
-        sr, er = bounds(rec, t - 35 * day, t - 7 * day)
-        sp, ep = bounds(rec, t - 63 * day, t - 35 * day)
-        rl = [x for x in rec["lifts"][sr:er] if x is not None]
-        pl = [x for x in rec["lifts"][sp:ep] if x is not None]
-        rv = rec["views"][sr:er]
-        lift = float(np.median(rl)) if rl else 0.0
-        prev_lift = float(np.median(pl)) if pl else None
-        delta = float(lift - prev_lift) if (prev_lift is not None and rl) else 0.0
-        log_views = math.log1p(float(np.median(rv))) if rv else 0.0
-        growth = (p4 + SMOOTHING) / (p8 + SMOOTHING)
-        rows[token] = [
-            float(p4), float(p8), float(p12), float(growth), math.log(growth),
-            float(w[0]), float(w[1]), float(w[2]), float(w[3]),
-            (w[0] + w[1] + 2.0) / (w[2] + w[3] + 2.0), p4 / (mean16 + 1.0),
-            float(u4), float(u8), (u4 + 2.0) / (u8 + 2.0), p4 / (u4 + 1.0),
-            float(len(c4 - c8)), lift, delta, log_views,
-            math.sin(ma), math.cos(ma), math.sin(wa), math.cos(wa),
-        ]
-    eligible = [token for token, p4, p8 in base if p4 >= 3 or p8 >= 3]
-    if len(eligible) < min_eligible:
-        chosen = set(eligible)
-        extras = sorted(
-            ((token, p4, p8) for token, p4, p8 in base if token not in chosen),
-            key=lambda item: (-(item[1] + item[2]), item[0]),
-        )
-        for token, _, _ in extras:
-            if len(eligible) >= min_eligible:
-                break
-            eligible.append(token)
-    eligible.sort()
-    return {
-        "eligible_topics": eligible,
-        "features": {token: rows[token] for token in eligible},
-        "prev_4w": {token: p4 for token, p4, _ in base},
-        "prev_8w_to_4w": {token: p8 for token, _, p8 in base},
-        "next_4w": {
-            token: (count(index.get(token) or empty, t, t + 28 * day) if need_next else 0)
-            for token in eligible
-        },
-    }
 
 
 def panel_features_at(date_t, posts_before_t, topics, min_eligible=MIN_ELIGIBLE_TOPICS):

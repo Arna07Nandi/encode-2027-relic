@@ -23,7 +23,10 @@ def save_joblib(path, obj):
 def load_joblib(path):
     path = Path(path)
     if not path.exists():
-        raise FileNotFoundError(f"Artifact not found: {path}")
+        raise FileNotFoundError(
+            f"Missing required artifact file: {path}. "
+            "Run `python src/pipeline/train_artifacts.py` to generate artifacts."
+        )
     return joblib.load(str(path))
 
 
@@ -49,6 +52,9 @@ def save_manifest(artifacts_dir, manifest):
 def load_manifest(artifacts_dir):
     path = Path(artifacts_dir) / MANIFEST_NAME
     if not path.exists():
-        raise FileNotFoundError(f"Manifest not found: {path}")
+        raise FileNotFoundError(
+            f"Missing required artifact file: {path}. "
+            "Run `python src/pipeline/train_artifacts.py` to generate artifacts."
+        )
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)

@@ -21,3 +21,6 @@ data/batch2/
 !data/posts.csv.gz
 !data/collection_meta.json
 !data/splits.json
+artifacts/*.pkl
+artifacts/*.joblib
+artifacts/*.npz

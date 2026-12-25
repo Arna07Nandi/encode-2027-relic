@@ -55,6 +55,7 @@ class CampaignAuditorModel:
         self.head_C_ = None
         self.coef_ = None
         self.intercept_ = 0.0
+        self.clean_risk_p90 = 0.55
 
     def _raw_features(self, posts_by_creator):
         raw = {}

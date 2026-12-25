@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from src.models.auditor_clean_risk import compute_clean_risk_p90
 from src.models.campaign_auditor_core import (
     _robust_z,
     _sigmoid,
@@ -30,6 +31,11 @@ CANDIDATE_C = (0.25, 0.5, 1.0)
 
 
 class CampaignAuditorModel(_BaseCampaignAuditorModel):
+    def fit(self, train_draws):
+        super().fit(train_draws)
+        self.clean_risk_p90 = compute_clean_risk_p90(self, train_draws)
+        return self
+
     def score_draw(self, draw_posts):
         if self.vectorizers_ is None or self.heads_ is None:
             raise RuntimeError("CampaignAuditorModel is not fitted")

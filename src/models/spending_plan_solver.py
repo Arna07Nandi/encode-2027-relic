@@ -132,6 +132,7 @@ def solve_spending_plan(*args, **kwargs):
                 "posts": posts,
                 "z": z,
                 "risk_score": row["risk_score"],
+                "flagged": bool(row.get("flagged", False)),
                 "w_audit": row["w_audit"],
                 "excluded": row["excluded"],
                 "expected_views": row_expected,

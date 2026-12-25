@@ -31,8 +31,7 @@ def _poisson_sf(lam, k):
     return max(0.0, min(1.0, 1.0 - cumulative))
 
 
-def estimate_delivery_probs(post_dates_before_d, plan_date):
-    """Return (p1, p2, p3) from posts strictly before plan_date."""
+def cadence_lambda(post_dates_before_d, plan_date):
     plan_dt = _to_utc(plan_date)
     cutoffs = {
         28: plan_dt - timedelta(days=28),
@@ -47,12 +46,17 @@ def estimate_delivery_probs(post_dates_before_d, plan_date):
         for window in (28, 56, 84):
             if dt >= cutoffs[window]:
                 counts[window] += 1
-    lam = max(
+    return max(
         0.50 * counts[28]
         + 0.30 * (counts[56] / 2.0)
         + 0.20 * (counts[84] / 3.0),
         0.1,
     )
+
+
+def estimate_delivery_probs(post_dates_before_d, plan_date):
+    """Return (p1, p2, p3) from posts strictly before plan_date."""
+    lam = cadence_lambda(post_dates_before_d, plan_date)
     return (_poisson_sf(lam, 1), _poisson_sf(lam, 2), _poisson_sf(lam, 3))
 
 

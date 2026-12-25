@@ -31,6 +31,7 @@ from src.pipeline.artifact_store import (
     INFLUENCER_POST,
     TREND_SCOUT,
 )
+from src.pipeline.date_cache import build_and_save_date_cache
 
 SEED = 42
 TRAIN_DRAW_SEED = 2025
@@ -86,6 +87,7 @@ def train_artifacts(data_dir="data", artifacts_dir="artifacts", n_train_draws=N_
         if date_t + timedelta(days=28) > tuning_end:
             raise RuntimeError("tuning plan date leaves tuning window")
         plan_dates.append(date_t)
+    cache_info = build_and_save_date_cache(artifacts_dir, all_posts, plan_dates)
     max_used = max((p["published_at"] for p in all_posts), default=None)
     manifest = {
         "version": 1,
@@ -111,6 +113,7 @@ def train_artifacts(data_dir="data", artifacts_dir="artifacts", n_train_draws=N_
                 "train_seed": TRAIN_DRAW_SEED,
                 "clean_risk_p90": float(auditor_info["clean_risk_p90"]),
             },
+            "date_cache": cache_info,
         },
         "scope": {
             "excludes": ["final_test", "unseen_creator_ids"],
@@ -135,6 +138,7 @@ def train_artifacts(data_dir="data", artifacts_dir="artifacts", n_train_draws=N_
         "clean_risk_p90": float(auditor_info["clean_risk_p90"]),
         "topics": int(trend_info["n_topics"]),
         "tuning_plan_dates": len(plan_dates),
+        "date_cache_dates": int(cache_info["n_dates"]),
     }, separators=(",", ":")))
     return manifest
 

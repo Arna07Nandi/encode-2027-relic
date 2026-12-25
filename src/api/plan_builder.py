@@ -1,6 +1,9 @@
 """Payload assembly helpers for grounded campaign plans."""
 
+import math
+
 from src.api.serving_features import iso
+from src.models.spending_plan_value import _clip, _value_for
 
 
 def build_creator_rows(eligible, breakdown, pred, relevance, reasons, evidence, use_auditor):
@@ -29,6 +32,52 @@ def build_creator_rows(eligible, breakdown, pred, relevance, reasons, evidence, 
         })
     rows.sort(key=lambda r: (-r["posts"], -r["expected_views"], r["creator_id"]))
     return rows
+
+
+def build_breakdown(creators, creator_info):
+    """Enrich plan rows with channel identity and UI-facing numeric fields."""
+    rows = []
+    for creator in creators:
+        cid = creator["creator_id"]
+        info = creator_info.get(cid, {})
+        item = dict(creator)
+        item.update({
+            "title": info.get("title") or cid,
+            "domain": info.get("domain") or "",
+            "subscriber_band": info.get("subscriber_band") or "",
+            "downside_views": float(creator["expected_downside_views"]),
+            "p_delivery": [float(x) for x in creator["delivery_probabilities"]],
+            "brief_relevance": float(creator["relevance"]),
+        })
+        rows.append(item)
+    return rows
+
+
+def score_baseline_views(allocations, plan_breakdown, pred, relevance, risk_aversion):
+    """Score Most-Followed allocations with the plan's exact value formulas."""
+    by_cid = {row["creator_id"]: row for row in plan_breakdown}
+    expected, downside = 0.0, 0.0
+    for cid, posts in allocations.items():
+        plan_row = by_cid.get(cid)
+        if plan_row is None or posts <= 0:
+            continue
+        probs = pred["delivery"][cid]
+        usual = float(pred["usual"][cid])
+        row = {
+            "usual": usual,
+            "y_pred": float(pred["y_pred"][cid]),
+            "y_low": float(pred["y_low"][cid]),
+            "p": probs,
+            "w_audit": float(plan_row["w_audit"]),
+            "relevance": float(relevance[cid]),
+        }
+        v_low = max(
+            (usual + 1.0) * math.exp(_clip(row["y_low"], -4.0, 3.0)) - 1.0, 0.0
+        )
+        for k in range(int(posts)):
+            expected += _value_for(row, k + 1, risk_aversion)
+            downside += v_low * row["p"][k] * row["w_audit"] * row["relevance"]
+    return float(expected), float(downside)
 
 
 def assemble_payload(plan_dt, brief_text, budget_val, domain, risk_aversion, use_auditor,

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EnCode 2027 · Grounded Campaign Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles_controls.css">
+  <link rel="stylesheet" href="/static/styles_cards.css">
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">✦</div>
+        <div>
+          <p class="eyebrow">EnCode 2027 · Spend It Right</p>
+          <h1>Grounded Campaign Studio</h1>
+        </div>
+      </div>
+      <div class="scope-badge"><span class="scope-dot" aria-hidden="true"></span>final_test Locked · Seen History Only</div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Workspace tabs">
+      <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="plan">Spend Plan Studio</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="scout">Trend Scout Radar</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="auditor">Campaign Auditor</button>
+    </nav>
+
+    <main>
+      <section id="panel-plan" class="tab-panel active" role="tabpanel" aria-label="Spend Plan Studio">
+        <div class="control-card">
+          <div class="control-head">
+            <div>
+              <p class="eyebrow">Campaign brief</p>
+              <h2>Shape the next spend</h2>
+            </div>
+            <button id="run-plan" class="btn primary" type="button">Update plan</button>
+          </div>
+          <div class="brief-row">
+            <label class="field grow" for="brief-text">
+              <span>Brief text</span>
+              <input id="brief-text" type="text" value="Budget gaming headset under 3000 INR" autocomplete="off">
+            </label>
+            <div class="preset-row" aria-label="Brief presets">
+              <button class="pill preset" type="button" data-brief="Budget gaming headset under 3000 INR">Budget gaming headset</button>
+              <button class="pill preset" type="button" data-brief="Home workout &amp; high protein meal prep">Home workout &amp; protein</button>
+            </div>
+          </div>
+          <div class="controls-grid">
+            <div class="control-block">
+              <div class="control-label"><span>Budget</span><output id="budget-output" class="value-chip" for="budget">—</output></div>
+              <input id="budget" type="range" min="250000" max="1500000" step="10000" value="1000000" aria-label="Budget in INR">
+              <div class="chip-row">
+                <button class="pill chip" type="button" data-budget="1000000">₹10L</button>
+                <button class="pill chip" type="button" data-budget="600000">₹6L</button>
+              </div>
+            </div>
+            <div class="control-block">
+              <label class="field" for="plan-date"><span>Plan date</span>
+                <select id="plan-date"></select>
+              </label>
+              <label class="field" for="domain"><span>Domain filter</span>
+                <select id="domain">
+                  <option value="all">All</option>
+                  <option value="gaming_tech">gaming_tech</option>
+                  <option value="lifestyle">lifestyle</option>
+                </select>
+              </label>
+            </div>
+            <div class="control-block">
+              <div class="control-label"><span>Risk aversion</span><output id="risk-output" class="value-chip" for="risk-aversion">—</output></div>
+              <input id="risk-aversion" type="range" min="0" max="0.60" step="0.05" value="0.35" aria-label="Risk aversion">
+              <div class="switch-row">
+                <label class="switch"><input id="use-auditor" type="checkbox" checked><span class="switch-ui" aria-hidden="true"></span><span>Campaign Auditor</span></label>
+                <label class="switch"><input id="use-trend-boost" type="checkbox" checked><span class="switch-ui" aria-hidden="true"></span><span>Trend Boost</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="plan-error" class="error-banner hidden" role="alert"></div>
+        <div id="plan-loading" class="loading-card"><span class="spinner" aria-hidden="true"></span>Building grounded plan…</div>
+        <div id="plan-content" class="hidden">
+          <div id="plan-kpis" class="kpi-strip"></div>
+          <div id="plan-baseline" class="baseline-card"></div>
+          <div id="plan-memo"></div>
+          <div class="section-head">
+            <div><p class="eyebrow">Creator allocation</p><h2>Where the budget goes</h2></div>
+            <p id="plan-breakdown-note" class="muted"></p>
+          </div>
+          <div id="plan-breakdown" class="creator-grid"></div>
+        </div>
+      </section>
+
+      <section id="panel-scout" class="tab-panel" role="tabpanel" aria-label="Trend Scout Radar">
+        <div class="section-head">
+          <div><p class="eyebrow">Agent 2 · Trend Scout</p><h2>Rising topic radar</h2></div>
+          <button id="refresh-scout" class="btn secondary" type="button">Refresh radar</button>
+        </div>
+        <div id="scout-error" class="error-banner hidden" role="alert"></div>
+        <div id="scout-loading" class="loading-card"><span class="spinner" aria-hidden="true"></span>Mapping rising topics…</div>
+        <div id="scout-content" class="hidden"></div>
+      </section>
+
+      <section id="panel-auditor" class="tab-panel" role="tabpanel" aria-label="Campaign Auditor">
+        <div class="section-head">
+          <div><p class="eyebrow">Agent 3 · Campaign Auditor</p><h2>Signal integrity room</h2></div>
+          <div class="segmented" role="group" aria-label="Auditor pool mode">
+            <button class="segment active" type="button" data-audit-mode="clean">Clean Pool</button>
+            <button class="segment" type="button" data-audit-mode="demo">Synthetic Altered-Draw Demo (20% fraud)</button>
+          </div>
+        </div>
+        <div id="auditor-error" class="error-banner hidden" role="alert"></div>
+        <div id="auditor-loading" class="loading-card"><span class="spinner" aria-hidden="true"></span>Inspecting creator signals…</div>
+        <div id="auditor-content" class="hidden"></div>
+      </section>
+    </main>
+
+    <footer class="footer">Deterministic Python models + exact HiGHS MILP · Zero invented numbers</footer>
+  </div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

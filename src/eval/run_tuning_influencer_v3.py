@@ -15,7 +15,7 @@ from src.eval.run_tuning_influencer import (
     MAX_HISTORY_POSTS,
     MODEL_PARAMS,
     N_BOOTSTRAP,
-    N_FOLDR,
+    N_FOLDS,
     SEED,
     baseline_predictions,
     build_designs,

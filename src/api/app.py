@@ -1,6 +1,11 @@
 """FastAPI application for grounded campaign planning and model serving."""
 
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from src.api.orchestrator import CampaignOrchestrator
 from src.api.schemas import (
@@ -16,8 +21,17 @@ from src.api.schemas import (
 )
 
 
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+
+
 def create_app(orchestrator=None):
-    app = FastAPI(title="EnCode 2027 Campaign API", version="1.0.0")
+    @asynccontextmanager
+    async def lifespan(app):
+        if app.state.orchestrator is None:
+            app.state.orchestrator = CampaignOrchestrator()
+        yield
+
+    app = FastAPI(title="EnCode 2027 Campaign API", version="1.0.0", lifespan=lifespan)
     app.state.orchestrator = orchestrator
 
     def get_orch():
@@ -84,6 +98,16 @@ def create_app(orchestrator=None):
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        path = WEB_DIR / "index.html"
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="Web UI not found")
+        return FileResponse(path)
+
+    if WEB_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
     return app
 

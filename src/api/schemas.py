@@ -71,6 +71,8 @@ class BaselineOut(_Model):
     mega_creators: int
     violations: list[Any]
     n_violations: int
+    expected_views: float = 0.0
+    expected_downside_views: float = 0.0
 
 
 class AuditorOut(_Model):
@@ -96,6 +98,7 @@ class PlanResponse(_Model):
     mega_creators: int
     expected_views: float
     expected_downside_views: float
+    expected_lift_pct: float = 0.0
     allocations: dict[str, int]
     violations: list[Any]
     n_violations: int
@@ -103,6 +106,7 @@ class PlanResponse(_Model):
     n_top_rising_topics: int
     top_rising_topics: list[TopTopic]
     creators: list[dict[str, Any]]
+    breakdown: list[dict[str, Any]] = Field(default_factory=list)
     baseline: BaselineOut
     brief_relevance: dict[str, float]
     auditor: AuditorOut

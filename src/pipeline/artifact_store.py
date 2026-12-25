@@ -10,6 +10,7 @@ INFLUENCER_POST = "influencer_post.joblib"
 INFLUENCER_PLAN = "influencer_plan.joblib"
 TREND_SCOUT = "trend_scout.joblib"
 CAMPAIGN_AUDITOR = "campaign_auditor.joblib"
+DATE_CACHE = "date_cache.joblib"
 
 
 def save_joblib(path, obj):

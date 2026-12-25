@@ -7,6 +7,7 @@ from src.features.influencer_features import (
     build_texts,
     extract_base_features,
 )
+from src.models.influencer_dropout import build_history_dropout_design
 from src.models.influencer_intel import InfluencerIntelModel
 
 
@@ -34,16 +35,34 @@ def _designs(rows, history_index, text_vectorizer):
     return post_x, plan_x, y, n_allowed, vol
 
 
-def fit_influencer_pair(fit_train, cqr_cal, history_index, text_vectorizer, seed=42):
+def fit_influencer_pair(fit_train, cqr_cal, history_index, text_vectorizer, seed=42,
+                        use_history_dropout=False):
     xf_post, xf_plan, yf, _, _ = _designs(fit_train, history_index, text_vectorizer)
     xc_post, xc_plan, yc, n_allowed, vol = _designs(
         cqr_cal, history_index, text_vectorizer
     )
-    post = InfluencerIntelModel(mode="post", seed=seed, n_jobs=1)
-    post.fit(xf_post, yf, xc_post, yc, n_allowed=n_allowed, volatility_ratio=vol)
+    if use_history_dropout:
+        design = build_history_dropout_design(
+            fit_train, history_index, text_vectorizer, cqr_cal=cqr_cal,
+            seed=seed, dropout_ratio=0.30, cal_dropout_ratio=0.25,
+        )
+        post = InfluencerIntelModel(mode="post", seed=seed, n_jobs=1)
+        post.fit(
+            design["X"], design["y"], design["cal_X"], design["cal_y"],
+            n_allowed=design["cal_n_allowed"],
+            volatility_ratio=design["cal_volatility_ratio"],
+        )
+        post_meta = {
+            "mode": "post", "history_dropout": True,
+            "n_train_rows": int(len(design["y"])),
+            "n_calib_rows": int(len(design["cal_y"])),
+        }
+    else:
+        post = InfluencerIntelModel(mode="post", seed=seed, n_jobs=1)
+        post.fit(xf_post, yf, xc_post, yc, n_allowed=n_allowed, volatility_ratio=vol)
+        post_meta = {"mode": "post", "history_dropout": False,
+                     "n_train_rows": int(len(yf)), "n_calib_rows": int(len(yc))}
     plan = InfluencerIntelModel(mode="plan", seed=seed, n_jobs=1)
     plan.fit(xf_plan, yf, xc_plan, yc, n_allowed=n_allowed, volatility_ratio=vol)
-    meta = {"n_train_rows": int(len(yf)), "n_calib_rows": int(len(yc))}
-    post_meta = {"mode": "post", **meta}
-    plan_meta = {"mode": "plan", **meta}
+    plan_meta = {"mode": "plan", "n_train_rows": int(len(yf)), "n_calib_rows": int(len(yc))}
     return post, post_meta, plan, plan_meta

@@ -1,7 +1,9 @@
 """Parallel or sequential training jobs for seen-only offline artifacts."""
 
+import json
 import multiprocessing
 import os
+from pathlib import Path
 
 from src.eval.baselines import generate_auditor_draws
 from src.models.trend_scout import TrendScoutModel
@@ -20,16 +22,33 @@ _STATE = {}
 
 
 def _run_influencer(state):
+    use_dropout = False
+    report_path = Path("reports") / "tuning_influencer_v3.json"
+    if not report_path.exists():
+        report_path = Path(state.get("repo_root", ".")) / report_path
+    try:
+        with open(report_path, "r", encoding="utf-8") as handle:
+            report = json.load(handle)
+        cold_mae = float(report["models"]["unseen_5fold_3post_coldstart_dropout"]["mae"])
+        post_drop_mae = float(report["models"]["post_full_history_dropout"]["mae"])
+        post_drop_cov = float(report["models"]["post_full_history_dropout"]["coverage"])
+        cold_cov = float(report["models"]["unseen_5fold_3post_coldstart_dropout"]["coverage"])
+        v2_post_mae = 0.944470994194796
+        if (cold_mae < 0.9997 and post_drop_mae <= v2_post_mae + 0.005
+                and 0.75 <= post_drop_cov <= 0.85 and 0.75 <= cold_cov <= 0.85):
+            use_dropout = True
+    except Exception:
+        use_dropout = False
     post, post_meta, plan, plan_meta = fit_influencer_pair(
         state["fit_train"], state["cqr_cal"], state["history_index"],
         state["text_vectorizer"], seed=state["seed"],
+        use_history_dropout=use_dropout,
     )
     save_joblib(
         state["artifacts_dir"] / INFLUENCER_POST,
         wrap_influencer(post, state["text_vectorizer"]),
     )
-    save_joblib(
-        state["artifacts_dir"] / INFLUENCER_PLAN,
+    save_joblib(state["artifacts_dir"] / INFLUENCER_PLAN,
         wrap_influencer(plan, state["text_vectorizer"]),
     )
     return {"post_meta": post_meta, "plan_meta": plan_meta}

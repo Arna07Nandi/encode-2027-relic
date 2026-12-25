@@ -62,6 +62,7 @@ STOPWORDS = frozenset(
     teaser promo giveaway merch sponsor sponsored patreon discord trend trends
     trendingvideo
     black white red blue green air gen mode light core smart power body card news indian india amazon money hacks office design life style world super mega hyper extra next open close start stop play watch check look see need want know think feel right left hard easy simple quick daily weekly monthly
+    tip trick hack serie series secret idea product setting hand system case window windows summer app
     """.split()
 )
 
@@ -72,10 +73,17 @@ _SHORT_PLURAL_MAP = {
 }
 
 
+_PROTECTED_TOKENS = frozenset(
+    {"series", "windows", "news", "lens", "fps", "ios", "macos", "asus", "ryzen", "fitness", "wireless"}
+)
+
+
 def canonicalize_topic_token(token: str) -> str:
     """Fold simple regular plurals while preserving protected endings."""
     value = str(token or "").strip().lower()
     if not value:
+        return value
+    if value in _PROTECTED_TOKENS:
         return value
     if value in _SHORT_PLURAL_MAP:
         return _SHORT_PLURAL_MAP[value]

@@ -1,4 +1,4 @@
-"""Deterministic evidence strings from observed posts (no invented values).\"\"\"
+"""Deterministic evidence strings from observed posts (no invented values)."""
 
 import math
 from collections import Counter

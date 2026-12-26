@@ -41,9 +41,19 @@ python3 -m pytest -v
 
 Honest caveats: two unseen-creator subscriber bands dip below `75%` coverage (`10k-49,999` `74.86%`, `50k-249,999` `69.35%`), `3post` CI barely clears zero (`+0.0003`), Auditor `spike` recall is `31.67%`, and Agent 4 risks `-1.96%` upside on clean gaming. Details in the calibration roadmap.
 
+## YouTube Terms & Derived-Metrics Compliance
+
+- (a) CQR view intervals, anomaly risk scores, and INR rate-card budgets are independent third-party ML estimates. They are NOT official YouTube metrics and NOT Google-approved projections.
+- (b) Only public channel and video metadata is used. There is zero private PII and zero protected-attribute profiling.
+- (c) Data provenance is public YouTube Data API v3 metadata (see [Data note](docs/DATA_NOTE.md)). Refresh metadata at least every 30 days and follow YouTube API redistribution hygiene before any public release.
+- MIT License: [LICENSE](LICENSE). Licensed software is provided as-is under the terms in that file.
+
 ## Docs
 
 - [Technical report](docs/TECHNICAL_REPORT.md)
 - [Calibration and roadmap](docs/CALIBRATION_AND_ROADMAP.md)
 - [Code freeze](docs/CODE_FREEZE.md)
 - [Data note](docs/DATA_NOTE.md)
+- [Pitch deck outline](docs/PITCH_DECK_OUTLINE.md)
+- [Demo script](docs/DEMO_SCRIPT.md)
+- [License](LICENSE)

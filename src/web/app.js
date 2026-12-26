@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const inr0 = new Intl.NumberFormat('en-IN', {
   style: 'currency', currency: 'INR', maximumFractionDigits: 0,
 });
-const state = { auditMode: 'clean', planSeq: 0, scoutSeq: 0, auditSeq: 0 };
+const state = { auditMode: 'clean', planSeq: 0, scoutSeq: 0, auditSeq: 0, tab: 'plan' };
 
 function showLoading(prefix, active) {
   $(`${prefix}-loading`).classList.toggle('hidden', !active);
@@ -25,7 +25,13 @@ function showContent(prefix, visible) {
   $(`${prefix}-content`).classList.toggle('hidden', !visible);
 }
 function budgetLabel() {
-  $('budget-output').textContent = inr0.format(Number($('budget').value));
+  const value = $('budget').value;
+  $('budget-output').textContent = inr0.format(Number(value));
+  document.querySelectorAll('.bud[data-budget]').forEach((button) => {
+    const on = button.dataset.budget === value;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', String(on));
+  });
 }
 function riskLabel() {
   $('risk-output').textContent = Number($('risk-aversion').value).toFixed(2);
@@ -47,6 +53,10 @@ function planPayload() {
 }
 
 async function runPlan() {
+  if (!$('brief-text').value.trim()) {
+    showError('plan', 'Enter a campaign brief to optimize.');
+    return;
+  }
   const seq = ++state.planSeq;
   showError('plan', '');
   showLoading('plan', true);
@@ -76,7 +86,7 @@ async function refreshScout() {
   } catch (error) {
     if (seq !== state.scoutSeq) return;
     showContent('scout', false);
-    showError('scout', `Trend Scout request failed: ${error.message}`);
+    showError('scout', `Trends request failed: ${error.message}`);
   } finally {
     if (seq === state.scoutSeq) showLoading('scout', false);
   }
@@ -98,13 +108,14 @@ async function refreshAudit() {
   } catch (error) {
     if (seq !== state.auditSeq) return;
     showContent('auditor', false);
-    showError('auditor', `Campaign Auditor request failed: ${error.message}`);
+    showError('auditor', `Audit request failed: ${error.message}`);
   } finally {
     if (seq === state.auditSeq) showLoading('auditor', false);
   }
 }
 
 function activateTab(tab) {
+  state.tab = tab;
   document.querySelectorAll('.tab').forEach((button) => {
     const active = button.dataset.tab === tab;
     button.classList.toggle('active', active);
@@ -115,6 +126,7 @@ function activateTab(tab) {
   });
   if (tab === 'scout') refreshScout();
   if (tab === 'auditor') refreshAudit();
+  window.scrollTo(0, 0);
 }
 
 function debounce(callback, delay = 320) {
@@ -130,6 +142,10 @@ function wireControls() {
   document.querySelectorAll('.tab').forEach((button) => {
     button.addEventListener('click', () => activateTab(button.dataset.tab));
   });
+  $('command').addEventListener('submit', (event) => {
+    event.preventDefault();
+    runPlan();
+  });
   document.querySelectorAll('.preset').forEach((button) => {
     button.addEventListener('click', () => {
       $('brief-text').value = button.dataset.brief;
@@ -137,7 +153,7 @@ function wireControls() {
     });
   });
   $('budget').addEventListener('input', () => { budgetLabel(); runPlanSoon(); });
-  document.querySelectorAll('.chip').forEach((button) => {
+  document.querySelectorAll('.bud[data-budget]').forEach((button) => {
     button.addEventListener('click', () => {
       $('budget').value = button.dataset.budget;
       budgetLabel();
@@ -146,18 +162,24 @@ function wireControls() {
   });
   $('risk-aversion').addEventListener('input', () => { riskLabel(); runPlanSoon(); });
   $('plan-date').addEventListener('change', () => {
-    runPlan(); refreshScout(); refreshAudit();
+    runPlan();
+    if (state.tab === 'scout') refreshScout();
+    if (state.tab === 'auditor') refreshAudit();
   });
-  $('domain').addEventListener('change', () => { runPlan(); refreshAudit(); });
+  $('domain').addEventListener('change', () => {
+    runPlan();
+    if (state.tab === 'auditor') refreshAudit();
+  });
   $('use-auditor').addEventListener('change', runPlan);
   $('use-trend-boost').addEventListener('change', runPlan);
-  $('run-plan').addEventListener('click', runPlan);
   $('refresh-scout').addEventListener('click', refreshScout);
   document.querySelectorAll('.segment').forEach((button) => {
     button.addEventListener('click', () => {
       state.auditMode = button.dataset.auditMode;
       document.querySelectorAll('.segment').forEach((item) => {
-        item.classList.toggle('active', item === button);
+        const active = item === button;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-pressed', String(active));
       });
       refreshAudit();
     });
@@ -175,7 +197,7 @@ async function init() {
     select.replaceChildren(...dates.map((value) => {
       const option = document.createElement('option');
       option.value = value;
-      option.textContent = value;
+      option.textContent = value.slice(0, 10);
       return option;
     }));
     if (dates.length) select.value = dates[dates.length - 1];
@@ -183,8 +205,6 @@ async function init() {
     showError('plan', `Health request failed: ${error.message}`);
   }
   runPlan();
-  refreshScout();
-  refreshAudit();
 }
 
 init();

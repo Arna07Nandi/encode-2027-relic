@@ -125,7 +125,6 @@ export function renderPlan(plan) {
   const p90raw = finite((plan.auditor || {}).clean_risk_p90);
   const p90 = p90raw === null ? Infinity : p90raw;
   const maxExpected = Math.max(1, ...rows.map((row) => finite(row.expected_views) || 0));
-  const allocations = plan.allocations || {};
   const table = el('table', 'roster');
   const thead = el('thead');
   const headRow = el('tr');
@@ -144,8 +143,7 @@ export function renderPlan(plan) {
     const name = el('span', 'r-name', row.title && row.title !== row.creator_id ? row.title : 'Untitled creator');
     name.append(el('i', 'chev', '›'));
     nameCell.append(name, el('span', 'r-sub', [row.domain, row.subscriber_band].filter(Boolean).join(' · ') || '—'));
-    const alloc = finite(allocations[row.creator_id]);
-    const spend = alloc !== null ? alloc : (finite(row.price_per_post) || 0) * (finite(row.posts) || 0);
+    const spend = (finite(row.price_per_post) || 0) * (finite(row.posts) || 0);
     const [tone, label] = statusOf(row, p90);
     const statusCell = el('td');
     const badge = el('span', 'status');
